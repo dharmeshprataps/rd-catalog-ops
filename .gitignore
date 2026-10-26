@@ -1,0 +1,4 @@
+# Seller media and generated catalogues stay private/local by default.
+workspace/
+dist/
+.DS_Store

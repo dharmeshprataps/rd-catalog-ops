@@ -30,3 +30,14 @@ The initial offer is a managed workflow:
 - Claiming AI-created imagery is an exact photographic reproduction of embroidery or garment construction.
 
 See [user stories](docs/USER_STORIES.md) and the [DeepSeek research brief](docs/DEEPSEEK_RESEARCH_BRIEF.md).
+
+## Run the private demo
+
+Requires Node.js 20 or later. The demo uses local reference photos and writes all copied media and rendered pages to ignored directories.
+
+```bash
+npm run demo
+open dist/bridal-reference-demo/index.html
+```
+
+For a real seller batch, follow the [operator runbook](docs/OPERATOR_RUNBOOK.md). Do not commit seller media, phone numbers, catalogue exports, or any unapproved product claims.

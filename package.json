@@ -1,0 +1,15 @@
+{
+  "name": "rd-catalog-ops",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "intake": "node scripts/catalog.mjs intake",
+    "review": "node scripts/catalog.mjs review",
+    "build": "node scripts/catalog.mjs build",
+    "demo": "node scripts/catalog.mjs demo"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

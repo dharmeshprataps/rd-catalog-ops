@@ -1,0 +1,53 @@
+{
+  "seller": {
+    "name": "Private demo boutique",
+    "handle": "private-demo",
+    "whatsappNumber": ""
+  },
+  "collection": {
+    "name": "Bridal Lehenga Reference Collection",
+    "description": "Private demonstration catalogue. Sale-critical facts must be confirmed by the seller before publishing."
+  },
+  "items": [
+    {
+      "source": "/Users/dharmesh/Documents/deepseek-harness/default-workspace/work/vto-inputs/garments_small/DXFBEzGjbP9.jpg",
+      "slug": "maroon-peacock-bridal-lehenga",
+      "title": "Maroon Peacock Motif Bridal Lehenga",
+      "observations": [
+        "Deep maroon flared lehenga set with dense gold-toned embellishment.",
+        "Long-sleeve blouse with a deep V neckline is visible.",
+        "Skirt shows peacock, lotus and architectural motifs; a sheer blush-toned dupatta is draped at the left."
+      ]
+    },
+    {
+      "source": "/Users/dharmesh/Documents/deepseek-harness/default-workspace/work/vto-inputs/garments_small/De3HINsGeP8_01.jpg",
+      "slug": "ivory-floral-bridal-lehenga",
+      "title": "Ivory Floral Bridal Lehenga",
+      "observations": [
+        "Ivory/cream flared lehenga with oversized pink, mauve and green floral motifs.",
+        "Sleeveless sweetheart-neck blouse and a sheer floral dupatta are visible.",
+        "Multicolour tassel trim is visible along the dupatta edge."
+      ]
+    },
+    {
+      "source": "/Users/dharmesh/Documents/deepseek-harness/default-workspace/work/vto-inputs/garments_small/Dem0VqCCKMT_01.jpg",
+      "slug": "pastel-panelled-bridal-lehenga",
+      "title": "Pastel Panelled Bridal Lehenga",
+      "observations": [
+        "Pastel pink, mint and cream panelled flared lehenga with reflective embellishment.",
+        "Short-sleeve V-neck blouse and a blush-pink drape are visible.",
+        "Dense embellished border is visible at the skirt hem."
+      ]
+    },
+    {
+      "source": "/Users/dharmesh/Documents/deepseek-harness/default-workspace/work/vto-inputs/garments_small/DePcArbgduu.jpg",
+      "slug": "rani-pink-ornamental-bridal-lehenga",
+      "title": "Rani Pink Ornamental Bridal Lehenga",
+      "observations": [
+        "Rani-pink bridal lehenga with all-over ornamental panels and gold-toned details.",
+        "A matching pink dupatta is draped over the head and across the front.",
+        "Heavy multi-band hem border and tasselled trim are visible."
+      ]
+    }
+  ]
+}
