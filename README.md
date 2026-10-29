@@ -41,3 +41,13 @@ open dist/bridal-reference-demo/index.html
 ```
 
 For a real seller batch, follow the [operator runbook](docs/OPERATOR_RUNBOOK.md). Do not commit seller media, phone numbers, catalogue exports, or any unapproved product claims.
+
+## Run the operator console
+
+The console is a local web app backed by the same private `workspace/batches` records used by the CLI. It lets an operator review a collection, record seller-confirmed facts, attach the original Instagram Reel, and approve a garment for export.
+
+```bash
+npm run dev
+```
+
+Open `http://127.0.0.1:4173`. The server intentionally binds only to your computer, and never publishes source media or seller data.

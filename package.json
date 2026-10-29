@@ -7,7 +7,8 @@
     "intake": "node scripts/catalog.mjs intake",
     "review": "node scripts/catalog.mjs review",
     "build": "node scripts/catalog.mjs build",
-    "demo": "node scripts/catalog.mjs demo"
+    "demo": "node scripts/catalog.mjs demo",
+    "dev": "node scripts/catalog.mjs demo && node scripts/dev-server.mjs"
   },
   "engines": {
     "node": ">=20"
