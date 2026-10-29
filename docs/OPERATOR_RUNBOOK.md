@@ -4,11 +4,11 @@
 
 Never turn an image-only inference into a product claim. Colour, garment silhouette, and visible motif placement can be recorded as **observed**. Price, sizes, fabric, embroidery/work type, availability, delivery and return terms require **seller confirmation**.
 
-Generated model imagery is optional marketing media. It must never replace the seller's source media for a design-fidelity decision.
+Generated model imagery is optional marketing media. It must never replace the seller's source media for a design-fidelity decision. When a Reel already provides a real full-length model frame, retain that frame as the primary model image rather than generating a less faithful synthetic replacement.
 
 ## Create a batch
 
-1. Copy `examples/demo-intake.json` outside Git and replace its seller data and item list. For a Reel, add the original public `https://www.instagram.com/reel/<shortcode>/` URL as `reelUrl` and keep `reelApproval` as `pending` until the seller confirms it shows that exact garment.
+1. Copy `examples/demo-intake.json` outside Git and replace its seller data and item list. For a Reel, add the original public `https://www.instagram.com/reel/<shortcode>/` URL as `reelUrl` and keep `reelApproval` as `pending` until the seller confirms it shows that exact garment. Private previews embed a pending Reel with an explicit unverified label; customer-facing exports must omit it until confirmed.
 2. Provide local source paths and only the observations that are visibly supported.
 3. Run:
 
@@ -40,7 +40,7 @@ Before anything customer-facing, obtain seller permission and seller-confirmed p
 - reports missing seller confirmation;
 - builds a mobile-friendly private product-card preview;
 - creates product-specific WhatsApp enquiry links when a seller number is supplied.
-- embeds a seller-confirmed, public Instagram Reel on the matching product card, with an Instagram fallback link.
+- embeds the original public Instagram Reel on private review cards, with an Instagram fallback link and an unverified label until seller confirmation.
 
 ## What it intentionally does not do yet
 

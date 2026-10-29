@@ -170,17 +170,17 @@ function reelSection(item) {
   if (!validInstagramPermalink(reel.url)) {
     return `<section class="reel"><h2>Garment video</h2><p class="notice">The supplied Instagram URL is not a supported public permalink. Replace it with the original Reel URL before publishing.</p></section>`;
   }
-  if (reel.approval !== "seller-confirmed") {
-    return `<section class="reel"><h2>Garment video</h2><p class="notice">A Reel has been supplied but needs seller confirmation that it shows this exact garment.</p><a class="text-link" href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Review Reel on Instagram ↗</a></section>`;
-  }
-  return `<section class="reel"><p class="eyebrow">GARMENT IN MOTION</p><h2>Watch the seller’s Reel</h2><p>This Reel is embedded from the seller’s public Instagram account. It remains hosted by Instagram.</p><blockquote class="instagram-media" data-instgrm-permalink="${escapeHtml(reel.url)}" data-instgrm-version="14"><a href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Watch this garment on Instagram</a></blockquote><noscript><a class="text-link" href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Watch on Instagram ↗</a></noscript></section>`;
+  const pendingNotice = reel.approval !== "seller-confirmed"
+    ? `<p class="notice"><strong>PRIVATE REVIEW ONLY · UNVERIFIED REEL-TO-GARMENT MATCH.</strong> This Reel is from the source public profile, but the seller has not yet confirmed that it shows this exact garment. Do not carry it into a customer-facing export.</p>`
+    : `<p>This Reel is embedded from the seller’s public Instagram account. It remains hosted by Instagram.</p>`;
+  return `<section class="reel"><p class="eyebrow">GARMENT IN MOTION</p><h2>Watch the seller’s Reel</h2>${pendingNotice}<blockquote class="instagram-media" data-instgrm-permalink="${escapeHtml(reel.url)}" data-instgrm-version="14"><a href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Watch this garment on Instagram</a></blockquote><noscript><a class="text-link" href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Watch on Instagram ↗</a></noscript></section>`;
 }
 
 function productPage({ item, collection, mediaRelative, whatsappNumber }) {
   const message = encodeURIComponent(`Hi, I am interested in ${item.title}. Please share price, sizes and availability.`);
   const whatsapp = whatsappNumber ? `<a class="button" href="https://wa.me/${whatsappNumber.replace(/\\D/g, "")}?text=${message}">Ask on WhatsApp</a>` : "";
-  const hasApprovedReel = item.media.some((media) => media.kind === "instagram-reel" && media.approval === "seller-confirmed" && validInstagramPermalink(media.url));
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(item.title)}</title><link rel="stylesheet" href="../styles.css"></head><body><main class="product"><a class="back" href="../index.html">← ${escapeHtml(collection.name)}</a><img src="${mediaRelative}" alt="${escapeHtml(item.title)}"><section><p class="eyebrow">PRIVATE REVIEW DRAFT</p><h1>${escapeHtml(item.title)}</h1><p class="notice">Commercial facts must be confirmed by the seller before customer publication.</p><dl>${factRows(item)}</dl>${whatsapp}</section>${reelSection(item)}</main>${hasApprovedReel ? '<script async src="https://www.instagram.com/embed.js"></script>' : ""}</body></html>`;
+  const hasRenderableReel = item.media.some((media) => media.kind === "instagram-reel" && validInstagramPermalink(media.url));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(item.title)}</title><link rel="stylesheet" href="../styles.css"></head><body><main class="product"><a class="back" href="../index.html">← ${escapeHtml(collection.name)}</a><img src="${mediaRelative}" alt="${escapeHtml(item.title)}"><section><p class="eyebrow">PRIVATE REVIEW DRAFT · SOURCE MODEL IMAGE</p><h1>${escapeHtml(item.title)}</h1><p class="notice">The main image is the seller’s original Reel frame with a real model. Commercial facts must be confirmed by the seller before customer publication.</p><dl>${factRows(item)}</dl>${whatsapp}</section>${reelSection(item)}</main>${hasRenderableReel ? '<script async src="https://www.instagram.com/embed.js"></script>' : ""}</body></html>`;
 }
 
 function indexPage({ record }) {
