@@ -42,6 +42,17 @@ function observedFact(value, evidence) {
   return { value, status: "observed", evidence };
 }
 
+function validInstagramPermalink(value) {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    return host === "instagram.com" && /^\/(reel|p|tv)\/[A-Za-z0-9_-]+\/?$/.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function escapeHtml(value = "") {
   return String(value).replace(/[&<>'\"]/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", "\"": "&quot;"
@@ -73,7 +84,15 @@ function itemFromEntry(entry, filename) {
       importedAt: new Date().toISOString(),
       filename
     },
-    media: [{ kind: "source-photo", filename, approval: "pending" }],
+    media: [
+      { kind: "source-photo", filename, approval: "pending" },
+      ...(entry.reelUrl ? [{
+        kind: "instagram-reel",
+        url: entry.reelUrl,
+        approval: entry.reelApproval || "pending",
+        role: "product-video"
+      }] : [])
+    ],
     facts: {
       colour: observedFact(entry.observations?.[0] || "", "Visual observation from source image."),
       silhouette: observedFact(entry.observations?.[1] || "", "Visual observation from source image."),
@@ -145,10 +164,23 @@ function factRows(item) {
   }).join("\n");
 }
 
+function reelSection(item) {
+  const reel = item.media.find((media) => media.kind === "instagram-reel");
+  if (!reel) return "";
+  if (!validInstagramPermalink(reel.url)) {
+    return `<section class="reel"><h2>Garment video</h2><p class="notice">The supplied Instagram URL is not a supported public permalink. Replace it with the original Reel URL before publishing.</p></section>`;
+  }
+  if (reel.approval !== "seller-confirmed") {
+    return `<section class="reel"><h2>Garment video</h2><p class="notice">A Reel has been supplied but needs seller confirmation that it shows this exact garment.</p><a class="text-link" href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Review Reel on Instagram ↗</a></section>`;
+  }
+  return `<section class="reel"><p class="eyebrow">GARMENT IN MOTION</p><h2>Watch the seller’s Reel</h2><p>This Reel is embedded from the seller’s public Instagram account. It remains hosted by Instagram.</p><blockquote class="instagram-media" data-instgrm-permalink="${escapeHtml(reel.url)}" data-instgrm-version="14"><a href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Watch this garment on Instagram</a></blockquote><noscript><a class="text-link" href="${escapeHtml(reel.url)}" target="_blank" rel="noreferrer">Watch on Instagram ↗</a></noscript></section>`;
+}
+
 function productPage({ item, collection, mediaRelative, whatsappNumber }) {
   const message = encodeURIComponent(`Hi, I am interested in ${item.title}. Please share price, sizes and availability.`);
   const whatsapp = whatsappNumber ? `<a class="button" href="https://wa.me/${whatsappNumber.replace(/\\D/g, "")}?text=${message}">Ask on WhatsApp</a>` : "";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(item.title)}</title><link rel="stylesheet" href="../styles.css"></head><body><main class="product"><a class="back" href="../index.html">← ${escapeHtml(collection.name)}</a><img src="${mediaRelative}" alt="${escapeHtml(item.title)}"><section><p class="eyebrow">PRIVATE REVIEW DRAFT</p><h1>${escapeHtml(item.title)}</h1><p class="notice">Commercial facts must be confirmed by the seller before customer publication.</p><dl>${factRows(item)}</dl>${whatsapp}</section></main></body></html>`;
+  const hasApprovedReel = item.media.some((media) => media.kind === "instagram-reel" && media.approval === "seller-confirmed" && validInstagramPermalink(media.url));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(item.title)}</title><link rel="stylesheet" href="../styles.css"></head><body><main class="product"><a class="back" href="../index.html">← ${escapeHtml(collection.name)}</a><img src="${mediaRelative}" alt="${escapeHtml(item.title)}"><section><p class="eyebrow">PRIVATE REVIEW DRAFT</p><h1>${escapeHtml(item.title)}</h1><p class="notice">Commercial facts must be confirmed by the seller before customer publication.</p><dl>${factRows(item)}</dl>${whatsapp}</section>${reelSection(item)}</main>${hasApprovedReel ? '<script async src="https://www.instagram.com/embed.js"></script>' : ""}</body></html>`;
 }
 
 function indexPage({ record }) {
@@ -156,7 +188,7 @@ function indexPage({ record }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(record.collection.name)}</title><link rel="stylesheet" href="styles.css"></head><body><main><header><p class="eyebrow">${escapeHtml(record.seller.name)}</p><h1>${escapeHtml(record.collection.name)}</h1><p>${escapeHtml(record.collection.description)}</p><p class="notice">Private operator preview. Facts shown as observed are image-only observations, not seller-confirmed product claims.</p></header><section class="grid">${cards}</section></main></body></html>`;
 }
 
-const styles = `:root{font-family:ui-sans-serif,system-ui,sans-serif;color:#251e23;background:#fbf8f8}*{box-sizing:border-box}body{margin:0}main{max-width:1160px;margin:auto;padding:48px 24px}header{max-width:760px;margin-bottom:32px}h1{font-family:Georgia,serif;font-size:clamp(2.2rem,5vw,4.6rem);margin:.15em 0}h2{font-family:Georgia,serif;margin:.25em 0}.eyebrow{letter-spacing:.12em;font-size:.72rem;font-weight:700;color:#875267}.notice{border-left:3px solid #b8788e;background:#f4e8eb;padding:14px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:22px}article{background:white;border:1px solid #eadde1;box-shadow:0 3px 16px #3e1f2912}article a{color:inherit;text-decoration:none;display:block;padding-bottom:18px}article p,article h2{padding:0 16px}article img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover}.product{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,420px);gap:42px}.product>img{width:100%;max-height:82vh;object-fit:contain;background:white}.back{grid-column:1/-1;color:#875267}.product section{align-self:center}.product h1{font-size:2.4rem}dl{display:grid;grid-template-columns:140px 1fr;gap:12px;margin:26px 0}dt{font-weight:700}dd{margin:0}.unknown{color:#7b5660}.observed{color:#614751}.button{display:inline-block;background:#40212e;color:white;text-decoration:none;padding:13px 18px;border-radius:4px}@media(max-width:720px){main{padding:28px 16px}.product{grid-template-columns:1fr;gap:22px}dl{grid-template-columns:110px 1fr}}`;
+const styles = `:root{font-family:ui-sans-serif,system-ui,sans-serif;color:#251e23;background:#fbf8f8}*{box-sizing:border-box}body{margin:0}main{max-width:1160px;margin:auto;padding:48px 24px}header{max-width:760px;margin-bottom:32px}h1{font-family:Georgia,serif;font-size:clamp(2.2rem,5vw,4.6rem);margin:.15em 0}h2{font-family:Georgia,serif;margin:.25em 0}.eyebrow{letter-spacing:.12em;font-size:.72rem;font-weight:700;color:#875267}.notice{border-left:3px solid #b8788e;background:#f4e8eb;padding:14px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:22px}article{background:white;border:1px solid #eadde1;box-shadow:0 3px 16px #3e1f2912}article a{color:inherit;text-decoration:none;display:block;padding-bottom:18px}article p,article h2{padding:0 16px}article img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover}.product{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,420px);gap:42px}.product>img{width:100%;max-height:82vh;object-fit:contain;background:white}.back{grid-column:1/-1;color:#875267}.product section{align-self:center}.product h1{font-size:2.4rem}dl{display:grid;grid-template-columns:140px 1fr;gap:12px;margin:26px 0}dt{font-weight:700}dd{margin:0}.unknown{color:#7b5660}.observed{color:#614751}.button{display:inline-block;background:#40212e;color:white;text-decoration:none;padding:13px 18px;border-radius:4px}.text-link{color:#875267;font-weight:700}.reel{grid-column:1/-1;max-width:560px;background:#fff;border:1px solid #eadde1;padding:24px}.reel .instagram-media{min-width:0!important;margin:16px auto!important;width:100%!important}.reel h2,.reel p{padding:0}@media(max-width:720px){main{padding:28px 16px}.product{grid-template-columns:1fr;gap:22px}dl{grid-template-columns:110px 1fr}}`;
 
 async function build() {
   const batch = required(arg("--batch"), "--batch name");

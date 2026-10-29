@@ -8,7 +8,7 @@ Generated model imagery is optional marketing media. It must never replace the s
 
 ## Create a batch
 
-1. Copy `examples/demo-intake.json` outside Git and replace its seller data and item list.
+1. Copy `examples/demo-intake.json` outside Git and replace its seller data and item list. For a Reel, add the original public `https://www.instagram.com/reel/<shortcode>/` URL as `reelUrl` and keep `reelApproval` as `pending` until the seller confirms it shows that exact garment.
 2. Provide local source paths and only the observations that are visibly supported.
 3. Run:
 
@@ -29,6 +29,7 @@ npm run build -- --batch seller-collection-oct-2026
 - reports missing seller confirmation;
 - builds a mobile-friendly private product-card preview;
 - creates product-specific WhatsApp enquiry links when a seller number is supplied.
+- embeds a seller-confirmed, public Instagram Reel on the matching product card, with an Instagram fallback link.
 
 ## What it intentionally does not do yet
 
