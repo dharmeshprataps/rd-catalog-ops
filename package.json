@@ -8,7 +8,8 @@
     "review": "node scripts/catalog.mjs review",
     "build": "node scripts/catalog.mjs build",
     "demo": "node scripts/catalog.mjs demo",
-    "dev": "node scripts/catalog.mjs demo && node scripts/dev-server.mjs"
+    "dev": "node scripts/catalog.mjs demo && node scripts/dev-server.mjs",
+    "import:instagram": "node scripts/import-instagram-profile.mjs"
   },
   "engines": {
     "node": ">=20"

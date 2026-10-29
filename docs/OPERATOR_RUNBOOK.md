@@ -22,6 +22,17 @@ npm run build -- --batch seller-collection-oct-2026
 5. Collect missing facts and update `workspace/batches/<batch>/batch.json` only after the seller confirms them.
 6. Change item state from `needs-seller-review` to `approved-for-publish` only after all required commercial facts are `seller-confirmed`.
 
+## Import a public Instagram profile for a private draft
+
+Only use this for a seller who has asked for a catalogue sample, or for internal prospecting material that is never published or represented as an authorised catalogue. The importer is read-only: it uses the existing dedicated local Instagram session, collects a limited number of public post/Reel source images, saves original permalinks, and creates an intentionally unreviewed intake manifest.
+
+```bash
+npm run import:instagram -- --profile https://www.instagram.com/SELLER_HANDLE/ --limit 12
+npm run intake -- --manifest workspace/incoming/SELLER_HANDLE-YYYY-MM-DD/intake.json --batch seller-handle-import-YYYY-MM-DD
+```
+
+Before anything customer-facing, obtain seller permission and seller-confirmed product facts. Never use the imported output to make price, fabric, embroidery, or availability claims.
+
 ## What the pipeline provides now
 
 - copies local source media into a batch archive;
