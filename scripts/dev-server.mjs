@@ -7,6 +7,7 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { createPipelineService } from "./lib/pipeline.mjs";
 import { createTryonService } from "./lib/tryon.mjs";
+import { canonicalInstagramUrl } from "./lib/instagram.mjs";
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".mp4": "video/mp4" };
 const REQUIRED_FACTS = ["price", "size", "fabric", "work", "availability"];
@@ -54,8 +55,11 @@ export function patchItem(item, patch) {
     if (url && !validReel(url)) throw problem("Use an original https://www.instagram.com/reel/... URL.");
     const reels = item.media.filter((media) => media.kind === "instagram-reel");
     item.media = item.media.filter((media) => media.kind !== "instagram-reel");
-    if (url) item.media.push({ ...reels[0], kind: "instagram-reel", url, approval: patch.reelConfirmed ? "seller-confirmed" : "pending", role: "product-video" });
-    item.media.push(...reels.slice(1).filter((media) => media.url !== url));
+    const canonicalUrl = canonicalInstagramUrl(url);
+    // Local media and source matching only belong to their original Reel.
+    const sameSource = url ? reels.find((media) => canonicalInstagramUrl(media.url) === canonicalUrl) : null;
+    if (url) item.media.push({ ...sameSource, kind: "instagram-reel", url, approval: patch.reelConfirmed ? "seller-confirmed" : "pending", role: sameSource?.role || "product-video" });
+    item.media.push(...reels.slice(1).filter((media) => canonicalInstagramUrl(media.url) !== canonicalUrl));
   }
   if (patch.reelConfirmed !== undefined) {
     const reel = item.media.find((media) => media.kind === "instagram-reel");

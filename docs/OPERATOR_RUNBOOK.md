@@ -22,13 +22,15 @@ Rate limits and auth failures leave the source archive available. Restore access
 
 ## Playable Reels
 
-Each product retains original Instagram permalinks. The importer saves a video only when the ordinary browser session exposes a supported media URL; it never bypasses access controls. Local videos use native playback and support byte-range seeking. Otherwise the catalogue uses an Instagram iframe and original-link fallback.
+Each product retains original Instagram permalinks. The importer saves a video only when the ordinary browser session exposes a supported media URL; it never bypasses access controls. Local videos have a Play/Pause button, native controls and byte-range seeking. Without a verified video, the catalogue explicitly says local playback is unavailable and links to Instagram; the embedded player is optional. Explicitly resume the import to retry failed video checks while retaining existing source photos and completed product analysis.
 
 A Reel attached by the AI is a proposed garment match until reviewed. Multiple Reels can belong to one product; editing the first original URL does not discard the others.
 
 ## Shopper photo try-on
 
 The buyer selects a garment, uploads a full-length photo and explicitly requests a try-on after accepting photo processing. Uploading or browsing alone never generates an image.
+
+Use the visible Choose File control, drop a supported image into the upload box, or paste a copied image while the try-on panel is open. Invalid or corrupt images produce a local error instead of enabling generation. Some embedded browser previews may not open a system file dialog; use drop/paste or open the catalogue in a regular browser in that case.
 
 The server starts a local Codex worker using the existing ChatGPT sign-in and built-in image generation. It supplies the person photo as the identity reference, the garment photo as the outfit reference, and the detailed garment observations in the prompt. Unsuitable multi-outfit sources are blocked by product eligibility. Each request asks for one image and consumes included account usage. The worker never switches to another provider or a paid API.
 

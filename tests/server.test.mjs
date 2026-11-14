@@ -31,6 +31,34 @@ test("removing a required fact revokes a previously approved listing", () => {
   assert.throws(() => patchItem(item, { approveForPublish: true }), /Confirm price/);
 });
 
+test("replacing a Reel URL cannot keep another source's local video or matching metadata", () => {
+  const item = { facts: {}, media: [{ kind: "instagram-reel", url: "https://www.instagram.com/reel/original/", filename: "original.mp4", playback: "local-video", sourcePostId: "ig-original", role: "mixed-product-video", mixedProducts: true, videoWarning: "Old source warning" }] };
+  patchItem(item, { reelUrl: "https://www.instagram.com/reel/replacement/" });
+  const reel = item.media[0];
+  assert.equal(reel.url, "https://www.instagram.com/reel/replacement/");
+  for (const key of ["filename", "playback", "sourcePostId", "mixedProducts", "videoWarning"]) assert.equal(reel[key], undefined, `${key} must not transfer between sources`);
+  assert.equal(reel.role, "product-video");
+});
+
+test("saving an equivalent Reel URL preserves its local video and matching metadata", () => {
+  const item = { facts: {}, media: [{ kind: "instagram-reel", url: "https://www.instagram.com/reel/original/", filename: "original.mp4", playback: "local-video", sourcePostId: "ig-original", role: "mixed-product-video", mixedProducts: true }] };
+  patchItem(item, { reelUrl: "https://instagram.com/reel/original?utm_source=review", reelConfirmed: true });
+  assert.equal(item.media[0].filename, "original.mp4");
+  assert.equal(item.media[0].playback, "local-video");
+  assert.equal(item.media[0].sourcePostId, "ig-original");
+  assert.equal(item.media[0].role, "mixed-product-video");
+  assert.equal(item.media[0].mixedProducts, true);
+  assert.equal(item.media[0].approval, "seller-confirmed");
+});
+
+test("selecting another attached Reel retains only that source's local video", () => {
+  const item = { facts: {}, media: [{ kind: "instagram-reel", url: "https://www.instagram.com/reel/first/", filename: "first.mp4", sourcePostId: "ig-first" }, { kind: "instagram-reel", url: "https://www.instagram.com/reel/second/", filename: "second.mp4", playback: "local-video", sourcePostId: "ig-second" }] };
+  patchItem(item, { reelUrl: "https://instagram.com/reel/second" });
+  assert.equal(item.media.length, 1);
+  assert.equal(item.media[0].filename, "second.mp4");
+  assert.equal(item.media[0].sourcePostId, "ig-second");
+});
+
 test("local HTTP flow: catalogue, progress, media seeking, mutations and origin boundary", async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), "rd-catalog-server-"));
   await mkdir(path.join(root, "app"));

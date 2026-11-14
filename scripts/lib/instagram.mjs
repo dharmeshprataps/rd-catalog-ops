@@ -226,7 +226,9 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
             refreshReelPlayback(record, post);
             await writeJson(file, record);
           }
-        } else if (post.videoCheckVersion === VIDEO_CHECK_VERSION) continue;
+        }
+        // A previous failed check is not a playable asset. An explicit resume
+        // must retry it because Instagram can expose a complete rendition later.
         repairVideoOnly = true;
       }
       await onProgress({ phase: "capturing", completed, total: selected.length, message: `Collecting source post ${post.order + 1} of ${selected.length}.` });

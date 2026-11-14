@@ -50,10 +50,17 @@ The importer uses the existing dedicated signed-in browser session headlessly. L
 
 Instagram can block embeds, and source media can disappear. Saved, validated video supports playback without an Instagram embed; an original public URL alone cannot guarantee unrestricted playback. The app records this difference. Analysis samples up to four images or frames per post, rather than every frame in every video; garment groups remain reviewable proposals.
 
+Product dialogs show the video/photo actions before the detailed garment description. Saved Reels have an explicit Play/Pause button and native controls. When no verified video is saved, an honest fallback links to Instagram, with its embedded player optional. An explicit import resume retries previously failed video checks without replacing captured photos or approved product details.
+
+Photo selection uses a visible native file input. Shoppers can also drop a photo into the upload box or paste a copied image while the try-on panel is open. The app validates that the file decodes as a supported image before showing a local preview; selecting a photo alone never starts generation. If an embedded preview does not expose the system file picker, use drop/paste or open the local URL in a regular browser.
+
 ## Verification and commands
 
     npm test
+    npm run test:browser
     npm run import:instagram -- --profile https://www.instagram.com/SELLER/ --limit 100
     npm run demo
+
+The browser smoke test requires the local server (`npm run dev`) and the existing InstagramMediaQueue Playwright runtime. It checks the real file chooser, keyboard selection, drop/paste, invalid-image handling, and playback/seeking of every attached sample Reel on desktop and mobile. It blocks generation and other mutation requests. Override `CATALOGUE_URL`, `PLAYWRIGHT_MODULE`, or `CHROME_BIN` when needed.
 
 The earlier static export commands remain available. See [operator runbook](docs/OPERATOR_RUNBOOK.md) for local storage, API routes and operating details. This version binds to localhost; public hosting, seller authentication, shopper payment/quotas and production deletion controls need a separate deployment stage.

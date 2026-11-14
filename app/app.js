@@ -263,11 +263,12 @@ function openProduct(slug, requestedTab = "reels") {
   const item = items().find((entry) => (entry.slug || entry.id) === slug);
   if (!item) return;
   const imageList = photos(item);
-  const overlay = createDialog(item.title, `<div class="detail-layout"><div class="detail-visual">${photo(item) ? `<img class="detail-image" src="${esc(photo(item))}" alt="${esc(item.title)}">` : ""}${imageList.length > 1 ? `<div class="image-thumbnails" aria-label="Product photos">${imageList.map((entry, index) => `<button data-photo="${index}" class="${index === 0 ? "selected" : ""}" aria-label="Product photo ${index + 1}"><img src="${esc(mediaUrl(entry.filename))}" alt="" loading="lazy"></button>`).join("")}</div>` : ""}<p class="source-note">Original seller imagery · ${sourceCount(item)} source ${sourceCount(item) === 1 ? "post" : "posts"} grouped for this product.</p>${item.grouping?.evidence ? `<p class="source-note">${esc(text(item.grouping.evidence))}</p>` : ""}</div><div class="detail-info"><p class="detail-intro">${esc(observed(item) || "Discover this outfit in its original seller photos and video.")}</p><div class="detail-facts">${detailFacts(item)}</div><div class="detail-tabs" role="tablist"><button data-detail-panel="reels" role="tab">Watch the outfit${reels(item).length ? ` (${reels(item).length})` : ""}</button><button data-detail-panel="tryon" role="tab">See it on you <span>↗</span></button></div><div id="reels-panel"></div><div id="tryon-panel" hidden></div></div></div>`);
+  const overlay = createDialog(item.title, `<div class="detail-layout"><div class="detail-visual">${photo(item) ? `<img class="detail-image" src="${esc(photo(item))}" alt="${esc(item.title)}">` : ""}${imageList.length > 1 ? `<div class="image-thumbnails" aria-label="Product photos">${imageList.map((entry, index) => `<button data-photo="${index}" class="${index === 0 ? "selected" : ""}" aria-label="Product photo ${index + 1}"><img src="${esc(mediaUrl(entry.filename))}" alt="" loading="lazy"></button>`).join("")}</div>` : ""}<p class="source-note">Original seller imagery · ${sourceCount(item)} source ${sourceCount(item) === 1 ? "post" : "posts"} grouped for this product.</p>${item.grouping?.evidence ? `<p class="source-note">${esc(text(item.grouping.evidence))}</p>` : ""}</div><div class="detail-info"><p class="detail-intro">${esc(observed(item) || "Discover this outfit in its original seller photos and video.")}</p><div class="detail-tabs" role="tablist"><button data-detail-panel="reels" role="tab">Watch the outfit${reels(item).length ? ` (${reels(item).length})` : ""}</button><button data-detail-panel="tryon" role="tab">See it on you <span>↗</span></button></div><div id="reels-panel"></div><div id="tryon-panel" hidden></div><details class="garment-details" open><summary>Garment details & embroidery</summary><div class="detail-facts">${detailFacts(item)}</div></details></div></div>`);
   $$("[data-photo]", overlay).forEach((button) => button.addEventListener("click", () => { $(".detail-image", overlay).src = mediaUrl(imageList[Number(button.dataset.photo)].filename); $$("[data-photo]", overlay).forEach((candidate) => candidate.classList.toggle("selected", candidate === button)); }));
   let reelLoaded = false;
   const setTab = (tab) => {
     const isTryon = tab === "tryon";
+    if (isTryon) $("#reels-panel video", overlay)?.pause();
     $("#reels-panel", overlay).hidden = isTryon;
     $("#tryon-panel", overlay).hidden = !isTryon;
     $$("[data-detail-panel]", overlay).forEach((button) => { const active = button.dataset.detailPanel === tab; button.classList.toggle("selected", active); button.setAttribute("aria-selected", String(active)); });
@@ -276,6 +277,7 @@ function openProduct(slug, requestedTab = "reels") {
   $$("[data-detail-panel]", overlay).forEach((button) => button.addEventListener("click", () => setTab(button.dataset.detailPanel)));
   renderTryon(item, overlay);
   setTab(requestedTab);
+  if (requestedTab === "tryon") $(".detail-tabs", overlay).scrollIntoView({ block: "start" });
 }
 function renderReels(item, overlay, index = 0) {
   const list = reels(item);
@@ -284,8 +286,20 @@ function renderReels(item, overlay, index = 0) {
   const entry = list[index];
   const url = instagramUrl(entry.url);
   const local = entry.filename && /\.(mp4|webm|mov)$/i.test(entry.filename) ? mediaUrl(entry.filename) : "";
-  panel.innerHTML = `${list.length > 1 ? `<div class="reel-selector">${list.map((_, position) => `<button data-reel="${position}" class="${position === index ? "selected" : ""}">Reel ${position + 1}</button>`).join("")}</div>` : ""}${local || url ? `<div class="reel-player">${local ? `<video controls playsinline preload="metadata" ${photo(item) ? `poster="${esc(photo(item))}"` : ""} src="${esc(local)}"></video>` : `<iframe src="${esc(`${url}embed/`)}" title="${esc(item.title)} — seller Reel" loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`}<p class="reel-caption"><span>${entry.mixedProducts ? "Multi-look Reel · contains this garment and other outfits" : local ? "Original seller Reel · plays here" : "Instagram player · availability depends on the original post"}</span>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original ↗</a>` : ""}</p></div>` : '<p class="detail-intro">This source does not have a playable video URL. Add its original Instagram Reel during product review.</p>'}${entry.approval !== "seller-confirmed" ? '<p class="reel-status">Matched from the source content. Seller confirmation is pending in this private preview.</p>' : ""}`;
+  $("video", panel)?.pause();
+  panel.innerHTML = `${list.length > 1 ? `<div class="reel-selector">${list.map((_, position) => `<button data-reel="${position}" class="${position === index ? "selected" : ""}">Reel ${position + 1}</button>`).join("")}</div>` : ""}${local || url ? `<div class="reel-player">${local ? `<video controls playsinline preload="metadata" ${photo(item) ? `poster="${esc(photo(item))}"` : ""} src="${esc(local)}"></video><div class="reel-controls"><button type="button" class="button button-soft reel-play">Play Reel <span aria-hidden="true">▷</span></button><p class="reel-playback-message" role="status"></p></div>` : `<div class="reel-fallback"><p>A playable video is not available locally for this Reel. Instagram may require you to open it in your browser.</p><a class="button button-outline" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Watch on Instagram ↗</a><details><summary>Try the embedded Instagram player</summary><iframe src="${esc(`${url}embed/`)}" title="${esc(item.title)} — seller Reel" loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></details></div>`}<p class="reel-caption"><span>${entry.mixedProducts ? "Multi-look Reel · contains this garment and other outfits" : local ? "Original seller Reel · saved video" : "Original Instagram Reel · external player"}</span>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original ↗</a>` : ""}</p></div>` : '<p class="detail-intro">This source does not have a playable video URL. Add its original Instagram Reel during product review.</p>'}${entry.approval !== "seller-confirmed" ? '<p class="reel-status">Matched from the source content. Seller confirmation is pending in this private preview.</p>' : ""}`;
   $$("[data-reel]", panel).forEach((button) => button.addEventListener("click", () => renderReels(item, overlay, Number(button.dataset.reel))));
+  const video = $("video", panel), play = $(".reel-play", panel), status = $(".reel-playback-message", panel);
+  if (video && play) {
+    play.addEventListener("click", async () => {
+      try { if (video.paused) await video.play(); else video.pause(); status.textContent = ""; }
+      catch { status.textContent = "Playback could not start here. Try the video controls or open the original Reel."; }
+    });
+    video.addEventListener("play", () => { play.innerHTML = 'Pause Reel <span aria-hidden="true">Ⅱ</span>'; });
+    const paused = () => { play.innerHTML = 'Play Reel <span aria-hidden="true">▷</span>'; };
+    video.addEventListener("pause", paused); video.addEventListener("ended", paused);
+    video.addEventListener("error", () => { status.textContent = "This saved video could not be played. Open the original Reel using the link below."; play.disabled = true; });
+  }
 }
 function renderTryon(item, overlay) {
   const batchId = state.activeBatch.id;
@@ -300,14 +314,23 @@ function renderTryon(item, overlay) {
   const enabled = chatgptConfigured && item.tryOn?.eligible !== false;
   const providerChanging = config?.provider && config.provider !== "chatgpt";
   const reason = item.tryOn?.eligible === false ? item.tryOn.reason : providerChanging ? "Preview generation is being switched to your signed-in ChatGPT account. It will be available when that connection is ready." : config?.reason || config?.message || "Sign in to ChatGPT in this workspace to enable image preview generation.";
-  $("#tryon-panel", overlay).innerHTML = `<section class="tryon-card"><h3>A little more you.</h3><p>Choose a clear, full-length photo with your arms slightly away from your body. We’ll use this outfit as the garment reference.</p>${!enabled ? `<div class="provider-state"><strong>${item.tryOn?.eligible === false ? "This product needs a better reference" : providerChanging ? "Switching to ChatGPT previews" : "ChatGPT preview setup is needed"}</strong>${esc(text(reason))}</div>` : ""}<label class="upload-zone" id="upload-zone"><span aria-hidden="true">↑</span><strong>Choose your photo</strong><small>JPEG, PNG or WebP · up to ${Math.round((config?.maxUploadBytes || 8 * 1024 * 1024) / 1024 / 1024)} MB<br>Previewed locally until you generate.</small><input id="person-photo" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose your full-length photo"></label><label class="consent"><input id="tryon-consent" type="checkbox"><span>I have permission to use this photo and agree to send it with this outfit to ChatGPT using this workspace account to generate one preview.</span></label><button id="generate-tryon" class="button button-primary button-block" disabled>Generate 1 preview via ChatGPT <span>→</span></button><div class="tryon-meta">${enabled ? "Uses the signed-in ChatGPT account · account usage limits apply." : "Preview generation will be available after ChatGPT setup is complete."}</div><p class="tryon-message" id="tryon-message" role="status"></p><div class="tryon-result" id="tryon-result"></div><p class="model-quality-note">AI preview of appearance, not a fit or embroidery guarantee. Use the original seller imagery for garment details.</p></section>`;
+  $("#tryon-panel", overlay).innerHTML = `<section class="tryon-card"><h3>A little more you.</h3><p>Choose a clear, full-length photo with your arms slightly away from your body. We’ll use this outfit as the garment reference.</p>${!enabled ? `<div class="provider-state"><strong>${item.tryOn?.eligible === false ? "This product needs a better reference" : providerChanging ? "Switching to ChatGPT previews" : "ChatGPT preview setup is needed"}</strong>${esc(text(reason))}</div>` : ""}<div class="upload-zone" id="upload-zone" tabindex="0" role="group" aria-label="Choose, drop or paste your photo"><span aria-hidden="true">↑</span><strong>Choose your photo</strong><small>JPEG, PNG or WebP · up to ${Math.round((config?.maxUploadBytes || 8 * 1024 * 1024) / 1024 / 1024)} MB<br>Previewed locally until you generate.</small><input id="person-photo" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose your full-length photo"><p class="upload-help">Or drop a photo here, or paste a copied image with ⌘V / Ctrl+V.</p></div><label class="consent"><input id="tryon-consent" type="checkbox"><span>I have permission to use this photo and agree to send it with this outfit to ChatGPT using this workspace account to generate one preview.</span></label><button id="generate-tryon" class="button button-primary button-block" disabled>Generate 1 preview via ChatGPT <span>→</span></button><div class="tryon-meta">${enabled ? "Uses the signed-in ChatGPT account · account usage limits apply." : "Preview generation will be available after ChatGPT setup is complete."}</div><p class="tryon-message" id="tryon-message" role="status"></p><div class="tryon-result" id="tryon-result"></div><p class="model-quality-note">AI preview of appearance, not a fit or embroidery guarantee. Use the original seller imagery for garment details.</p></section>`;
   const uploadInput = $("#person-photo", overlay);
   const consent = $("#tryon-consent", overlay);
   const generate = $("#generate-tryon", overlay);
   const updateButton = () => { generate.disabled = !enabled || !state.upload || !consent.checked || Boolean(state.tryonJob && !done(state.tryonJob)); };
-  uploadInput.addEventListener("change", async () => {
-    const file = uploadInput.files?.[0];
-    if (!file) return;
+  const zone = $("#upload-zone", overlay);
+  let selection = 0;
+  const choosePhoto = () => {
+    if (uploadInput.disabled) return;
+    try { uploadInput.click(); }
+    catch { $("#tryon-message", overlay).textContent = "The file picker could not open here. Drop a photo into this box, paste a copied image, or open this catalogue in your browser."; }
+  };
+  zone.addEventListener("click", (event) => { if (event.target !== uploadInput && !event.target.closest(".upload-help")) choosePhoto(); });
+  zone.addEventListener("keydown", (event) => { if (event.target === zone && ["Enter", " "].includes(event.key)) { event.preventDefault(); choosePhoto(); } });
+  const selectPhoto = async (file) => {
+    if (!file || uploadInput.disabled) return;
+    const currentSelection = ++selection;
     const savedReference = getTryonReference(batchId, itemSlug);
     const reference = savedReference?.provider === "chatgpt" ? savedReference : null;
     const recoverRequest = reference && (!reference.jobId || ["submitting", "submission-unknown", "timed-out"].includes(reference.status));
@@ -316,21 +339,39 @@ function renderTryon(item, overlay) {
     generate.innerHTML = recoverRequest ? 'Recover this existing request <span>↻</span>' : 'Generate 1 preview via ChatGPT <span>→</span>';
     const status = $("#tryon-message", overlay);
     status.textContent = "";
+    $("img", zone)?.remove(); zone.classList.remove("has-photo"); $("strong", zone).textContent = "Choose your photo";
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) { status.textContent = "Choose a JPEG, PNG or WebP image."; uploadInput.value = ""; return; }
     if (file.size > (config?.maxUploadBytes || 8 * 1024 * 1024)) { status.textContent = "This photo is too large. Choose a smaller image."; uploadInput.value = ""; return; }
     try {
       const dataUri = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error("Unable to read this photo.")); reader.readAsDataURL(file); });
-      if (state.dialog !== overlay) return;
+      const image = await new Promise((resolve, reject) => { const image = new Image(); image.onload = () => resolve(image); image.onerror = () => reject(new Error("This file could not be read as a photo. Choose a valid JPEG, PNG or WebP image.")); image.src = dataUri; });
+      if (state.dialog !== overlay || currentSelection !== selection) return;
+      const { naturalWidth: width, naturalHeight: height } = image;
+      if (width < 15 || height < 15 || width > 16384 || height > 16384 || width * height > 40_000_000 || width / height > 16 || height / width > 16) throw new Error("Choose a photo at least 15 × 15 pixels, within 40 megapixels and a 1:16 to 16:1 aspect ratio.");
       state.upload = dataUri; state.requestId ||= crypto.randomUUID();
       if (!recoverRequest) saveTryonReference(batchId, itemSlug, null);
       clearTimeout(state.tryonTimer); state.tryonJob = null;
-      const zone = $("#upload-zone", overlay); let preview = $("img", zone);
+      let preview = $("img", zone);
       if (!preview) { preview = document.createElement("img"); preview.alt = "Your selected photo, previewed locally"; zone.prepend(preview); }
       preview.src = dataUri; zone.classList.add("has-photo");
       $("strong", zone).textContent = "Change photo";
       $("#tryon-result", overlay).replaceChildren();
       consent.checked = false; updateButton();
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { if (state.dialog === overlay && currentSelection === selection) { status.textContent = error.message; uploadInput.value = ""; } }
+  };
+  uploadInput.addEventListener("change", () => selectPhoto(uploadInput.files?.[0]));
+  zone.addEventListener("dragover", (event) => { if (!uploadInput.disabled && event.dataTransfer?.types.includes("Files")) { event.preventDefault(); zone.classList.add("drag-over"); } });
+  zone.addEventListener("dragleave", () => zone.classList.remove("drag-over"));
+  zone.addEventListener("drop", (event) => {
+    event.preventDefault(); zone.classList.remove("drag-over");
+    if (uploadInput.disabled) return;
+    if (event.dataTransfer?.files.length !== 1) { $("#tryon-message", overlay).textContent = "Choose one photo at a time."; return; }
+    selectPhoto(event.dataTransfer.files[0]);
+  });
+  overlay.addEventListener("paste", (event) => {
+    if ($("#tryon-panel", overlay).hidden || uploadInput.disabled) return;
+    const image = [...(event.clipboardData?.items || [])].find((item) => item.kind === "file" && item.type.startsWith("image/"));
+    if (image) { event.preventDefault(); selectPhoto(image.getAsFile()); }
   });
   consent.addEventListener("change", updateButton);
   generate.addEventListener("click", async () => {
