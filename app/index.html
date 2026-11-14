@@ -3,32 +3,55 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="Private catalogue operations console">
-    <title>rd.ai studio — Catalog Ops</title>
-    <link rel="stylesheet" href="styles.css">
+    <meta name="description" content="Instagram collections, organised into a shoppable catalogue with virtual try-on.">
+    <meta name="color-scheme" content="light">
+    <title>rd.ai studio — The catalogue studio</title>
+    <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
     <div class="app-shell">
-      <aside>
-        <a class="brand" href="/">rd<span>.</span>ai studio</a>
-        <p class="section-label">OPERATIONS</p>
-        <nav><a class="active" href="#queue">Review queue</a><a href="#workflow">Workflow</a></nav>
-        <div class="aside-note">Private local workspace.<br>Nothing is published from here.</div>
+      <aside class="sidebar">
+        <a class="brand" href="/">rd<span>.</span>ai <small>STUDIO</small></a>
+        <div class="sidebar-heading">YOUR WORKSPACE</div>
+        <nav class="main-nav" aria-label="Workspace views">
+          <button class="nav-link active" data-view="studio" aria-current="page"><span class="nav-icon">▦</span> Catalogue studio</button>
+          <button class="nav-link" data-view="catalogue"><span class="nav-icon">◇</span> Shopper preview</button>
+        </nav>
+        <div class="collections-heading"><span>COLLECTIONS</span><button id="refresh-batches" class="icon-button" aria-label="Refresh collections" title="Refresh collections">↻</button></div>
+        <div id="batch-list" class="batch-list"><p class="muted small">Loading collections…</p></div>
+        <div class="sidebar-footer"><span class="local-dot"></span><div>Private workspace<small>Preview and review before sharing.</small></div></div>
       </aside>
       <main>
-        <header>
-          <div><p class="eyebrow">CATALOGUE OPERATIONS</p><h1>Turn raw content into trusted product cards.</h1></div>
-          <div class="header-state"><span class="dot"></span> Local-only mode</div>
-        </header>
-        <section class="stats" id="stats"></section>
-        <section class="workspace" id="queue">
-          <div class="panel batches"><div class="panel-title"><div><p class="eyebrow">BATCHES</p><h2>Seller collections</h2></div></div><div id="batch-list" class="batch-list"></div></div>
-          <div class="panel review"><div id="review-empty" class="empty">Select a collection to begin review.</div><div id="review-content" hidden></div></div>
+        <div class="topbar"><span id="breadcrumb">Workspace / Catalogue studio</span><div class="topbar-right"><span class="preview-label">PRIVATE PREVIEW</span><span class="avatar">RD</span></div></div>
+        <div id="global-message" class="global-message" role="status" hidden></div>
+        <section id="studio-view" class="view">
+          <header class="page-header"><div><p class="eyebrow">FROM INSTAGRAM TO YOUR STOREFRONT</p><h1>A whole collection.<br><em>One profile link.</em></h1><p class="page-subtitle">Find the products in your posts, bring their Reels together, and let shoppers try a look.</p></div><button class="button button-outline" id="preview-button">Open shopper preview <span>↗</span></button></header>
+          <section class="pipeline-panel" aria-labelledby="import-heading">
+            <div class="section-heading"><div><p class="eyebrow">01 / BRING IN THE CONTENT</p><h2 id="import-heading">Start with an Instagram profile</h2></div><span class="subtle-tag">Up to 100 posts</span></div>
+            <form id="import-form" class="import-form"><label class="field profile-field"><span>Instagram profile</span><div class="input-icon"><span aria-hidden="true">◎</span><input id="profile-url" name="profileUrl" type="url" value="https://www.instagram.com/prateekandchander/" placeholder="https://www.instagram.com/yourbrand/" required></div></label><label class="field limit-field"><span>Recent posts</span><input name="limit" type="number" min="1" max="100" value="100" required></label><button id="import-button" class="button button-primary" type="submit">Build catalogue <span>→</span></button></form>
+            <button id="import-only-button" type="button" class="text-button import-only">Import only, analyse later</button>
+            <div class="pipeline-stages"><div class="stage"><span class="stage-number">1</span><div><strong>Collect</strong><small>Photos, Reels & source links</small></div><span id="instagram-capability" class="connection-status">Checking…</span></div><div class="stage"><span class="stage-number">2</span><div><strong>Understand & group</strong><small>Filter content. Match the same dress.</small></div><span id="analysis-capability" class="connection-status">Checking…</span></div><div class="stage"><span class="stage-number">3</span><div><strong>Review & try on</strong><small>Product details and shopper preview</small></div><span id="tryon-capability" class="connection-status">Checking…</span></div></div>
+            <div id="pipeline-note" class="pipeline-note"></div>
+            <div id="jobs" class="jobs" aria-live="polite"></div>
+          </section>
+          <section id="stats" class="stats" aria-label="Collection statistics"></section>
+          <section class="collection-section">
+            <div class="section-heading collection-heading"><div><p class="eyebrow">02 / YOUR COLLECTION</p><h2 id="collection-title">Choose a collection</h2><p id="collection-description" class="section-description"></p></div><button class="button button-primary" id="analyze-button" disabled>Analyse & group products <span>✦</span></button></div>
+            <div class="collection-toolbar"><div class="segmented" role="tablist" aria-label="Collection content"><button id="products-tab" class="selected" role="tab" aria-selected="true">Products <span id="product-count">0</span></button><button id="excluded-tab" role="tab" aria-selected="false">Filtered out <span id="excluded-count">0</span></button></div><p id="grouping-summary" class="muted small"></p></div>
+            <div id="review-content"></div>
+          </section>
         </section>
-        <section class="workflow" id="workflow"><p class="eyebrow">THE WORKFLOW</p><div><span>01</span> Intake content <span>02</span> Confirm facts <span>03</span> Attach proof Reel <span>04</span> Approve for export</div></section>
+        <section id="catalogue-view" class="view catalogue-view" hidden>
+          <div class="store-masthead"><a class="store-wordmark" id="store-name" href="#">THE COLLECTION</a><span>CURATED FROM INSTAGRAM</span><button id="back-to-studio" class="text-button">Back to studio ↗</button></div>
+          <header class="store-hero"><div><p class="eyebrow">YOUR NEXT OCCASION, BEAUTIFULLY DRESSED</p><h1>Discover a look.<br><em>Make it yours.</em></h1><p>Explore the details, watch it move, and see the outfit on you.</p><div class="hero-meta"><span id="store-product-count">0 looks</span><span>Original seller imagery</span><span>Virtual try-on</span></div></div><div class="hero-image-wrap" id="hero-image-wrap"><span>THE NEW EDIT</span><img id="hero-image" alt="Selected outfit from the collection" hidden></div></header>
+          <div class="shop-toolbar"><div><p class="eyebrow">EXPLORE THE EDIT</p><h2>Every look, in detail.</h2></div><label class="search-field"><span aria-hidden="true">⌕</span><input id="shop-search" type="search" placeholder="Search designs, colours…" aria-label="Search products"></label></div>
+          <div id="shop-filters" class="shop-filters" role="group" aria-label="Filter products"></div>
+          <div id="shop-grid" class="shop-grid"></div>
+          <footer class="store-footer"><a class="brand" href="/">rd<span>.</span>ai <small>STUDIO</small></a><p>A closer look at the outfits you love.</p><span>Private catalogue preview</span></footer>
+        </section>
       </main>
     </div>
-    <template id="item-template"><article class="item-card"><button class="item-select"><img><div><p class="item-state"></p><h3></h3><p class="item-summary"></p></div><span>›</span></button></article></template>
-    <script type="module" src="app.js"></script>
+    <div id="dialog-root"></div>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

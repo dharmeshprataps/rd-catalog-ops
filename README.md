@@ -1,53 +1,57 @@
-# rd-catalog-ops
+# rd.ai.studio — Instagram catalogue pipeline
 
-An operator-assisted catalogue service for Indian ethnicwear sellers who already sell through Instagram and WhatsApp.
+Turn up to 100 posts from an Instagram profile into product groups, a browseable catalogue, original playable Reels and a shopper photo try-on.
 
-This is **not** another generic link-in-bio storefront. The product begins with the work sellers do not have time to do: turn scattered Instagram posts, reel frames, mannequin photos, and product notes into accurate, ready-to-upload catalogue listings.
+## Run locally
 
-## Product thesis
+Requires Node.js 20.11+, the installed Codex CLI signed in using ChatGPT, and the existing InstagramMediaQueue browser runtime/session on this Mac. FFmpeg/FFprobe validate saved Reel videos; unverified downloads use the original Instagram player instead.
 
-Boutique sellers do not primarily lack a catalogue URL. They lack a fast, reliable way to turn raw content into a clean product catalogue without repeatedly writing descriptions, sorting media, answering basic questions, or creating a new shoot for every item.
+    npm run dev
 
-The initial offer is a managed workflow:
+Open http://127.0.0.1:4173. Paste a seller profile, choose the post limit and select **Build catalogue**. The job collects source posts, filters usable garment views and groups matching products. Use **Catalogue** to browse the product groups, watch Reels and upload a personal photo for try-on.
 
-1. Seller sends raw media and product facts.
-2. An operator selects usable images and flags missing information.
-3. The system creates a structured product listing and optional AI model visual.
-4. Seller approves the factual details and media.
-5. The listing is exported or published to the seller's existing commerce channel.
+The **import-only** and **analyze collection** actions let you resume or re-run individual stages. Jobs, source media and analysis checkpoints are local under ignored `workspace/`. Git contains code and documentation only.
 
-## What we will validate first
+## What the pipeline does
 
-- Will boutique owners pay to transform old/new Instagram content into catalogue-ready product entries?
-- What information is reliably extractable from images versus must be confirmed by the seller?
-- Does an optional AI model image increase listing conversion enough to justify its cost and fidelity risk?
-- Which destination matters first: WhatsApp Business catalogue, KartMojo/Shopify, a shareable product card, or a simple hosted catalogue?
+1. **Intake:** collect up to 100 accessible posts in Instagram profile display order, including pinned posts. This is not a top-engagement ranking. Save captions, original permalinks, source images and a local video when Instagram exposes one normally.
+2. **Visual filtering:** attach source images to the signed-in Codex CLI. Record suitability, mixed outfits, obstruction and visible garment design. Captions are treated as untrusted source text.
+3. **Product grouping:** propose matches using the observed design and visually verify candidate merges against representative images. Similar colours alone do not establish the same product.
+4. **Catalogue:** keep the original photo and source Reels attached to each garment. Play saved videos in a native player; otherwise use the original Instagram embed with a source link fallback.
+5. **Shopper try-on:** accept a JPEG/PNG/WebP photo, transfer the selected complete outfit through FASHN Try-On Max, and show the locally saved result. Generation happens only after a shopper explicitly submits with consent.
 
-## Non-goals for the first version
+Commercial details such as price, sizes, fabric, work type and availability remain unknown until seller confirmation. Try-on is an appearance preview, not a measurement or fit guarantee.
 
-- Rebuilding Shopify, WhatsApp Business, or Linktree.
-- Taking payments, owning inventory, or managing shipping.
-- Claiming AI-created imagery is an exact photographic reproduction of embroidery or garment construction.
+## ChatGPT account connection
 
-See [user stories](docs/USER_STORIES.md) and the [DeepSeek research brief](docs/DEEPSEEK_RESEARCH_BRIEF.md).
+The analysis worker uses `codex exec` with cached ChatGPT sign-in, image attachments and a strict JSON schema. It runs with a read-only sandbox, without user-configured tools, and does not automate chatgpt.com or copy authentication tokens. Account rate limits still apply.
 
-## Run the private demo
+Check the connection with:
 
-Requires Node.js 20 or later. The demo uses local reference photos and writes all copied media and rendered pages to ignored directories.
+    codex login status
 
-```bash
-npm run demo
-open dist/bridal-reference-demo/index.html
-```
+If needed, run `codex login` yourself. Official documentation: [authentication](https://developers.openai.com/codex/auth) and [non-interactive execution](https://developers.openai.com/codex/noninteractive).
 
-For a real seller batch, follow the [operator runbook](docs/OPERATOR_RUNBOOK.md). Do not commit seller media, phone numbers, catalogue exports, or any unapproved product claims.
+This account-backed worker is for the trusted local operator. Do not expose its execution endpoints as an unrestricted public service.
 
-## Run the operator console
+## Try-on configuration
 
-The console is a local web app backed by the same private `workspace/batches` records used by the CLI. It lets an operator review a collection, record seller-confirmed facts, attach the original Instagram Reel, and approve a garment for export.
+Copy the fields you need from `.env.example` into ignored `.env.local`. Set `FASHN_API_KEY` there, or point `FASHN_ENV_FILE` at an existing private dotenv file. Keys remain server-side.
 
-```bash
-npm run dev
-```
+Try-on uses one **balanced / 1k** image per explicit submit (currently 2 FASHN credits). Failed or uncertain submissions are not automatically resubmitted. A repeated request ID reuses the existing job. Uploads are removed after completion; results expire after 24 hours while the server runs and can be deleted immediately from the viewer. Local deletion does not cancel an already accepted provider request or control FASHN's retention.
 
-Open `http://127.0.0.1:4173`. The server intentionally binds only to your computer, and never publishes source media or seller data.
+The route is implemented and tested with a fake provider; a live result requires a valid key, a suitable garment source and the user's photo. The app never substitutes a mock result.
+
+## Instagram access and Reel playback
+
+The importer uses the existing dedicated signed-in browser session headlessly. Login challenges, private accounts, missing posts and rate limits stop or limit collection with an explicit status; no login or bot-protection bypass is attempted. Carousel collection is bounded. An import can return fewer than 100 sources, and the job reports the actual count.
+
+Instagram can block embeds, and source media can disappear. Saved, validated video supports playback without an Instagram embed; an original public URL alone cannot guarantee unrestricted playback. The app records this difference. Analysis samples up to four images or frames per post, rather than every frame in every video; garment groups remain reviewable proposals.
+
+## Verification and commands
+
+    npm test
+    npm run import:instagram -- --profile https://www.instagram.com/SELLER/ --limit 100
+    npm run demo
+
+The earlier static export commands remain available. See [operator runbook](docs/OPERATOR_RUNBOOK.md) for local storage, API routes and operating details. This version binds to localhost; public hosting, seller authentication, shopper payment/quotas and production deletion controls need a separate deployment stage.

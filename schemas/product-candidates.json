@@ -1,0 +1,7 @@
+{
+  "type": "object", "additionalProperties": false, "required": ["candidates"],
+  "properties": { "candidates": { "type": "array", "minItems": 1, "maxItems": 400, "items": {
+    "type": "object", "additionalProperties": false, "required": ["unitIds", "reason"],
+    "properties": { "unitIds": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "type": "string" } }, "reason": { "type": "string" } }
+  } } }
+}

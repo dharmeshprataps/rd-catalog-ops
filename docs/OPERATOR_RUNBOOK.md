@@ -1,51 +1,78 @@
 # Operator runbook
 
-## Safety rule
+## Build a profile catalogue
 
-Never turn an image-only inference into a product claim. Colour, garment silhouette, and visible motif placement can be recorded as **observed**. Price, sizes, fabric, embroidery/work type, availability, delivery and return terms require **seller confirmation**.
+Run `npm run dev` and open http://127.0.0.1:4173.
 
-Generated model imagery is optional marketing media. It must never replace the seller's source media for a design-fidelity decision. When a Reel already provides a real full-length model frame, retain that frame as the primary model image rather than generating a less faithful synthetic replacement.
+1. Enter the profile URL, keep the limit at 100 (or choose fewer for a first pass), and select **Build catalogue**.
+2. Watch the import and AI analysis job states. The importer checkpoints captured posts, and a new run resumes that day's batch.
+3. Inspect product groups, grouping evidence and excluded-source reasons. The image analysis describes visible design; it cannot establish fabric composition, work technique, price or stock.
+4. Switch to the catalogue to view products, their source photos and matching original Reels.
+5. Record seller-confirmed facts in product review before using the collection commercially.
 
-## Create a batch
+Use **import only** for a source archive and **analyze collection** to run account-backed vision on an existing batch. A failed stage reports its actual error; it is never presented as a completed catalogue.
 
-1. Copy `examples/demo-intake.json` outside Git and replace its seller data and item list. For a Reel, add the original public `https://www.instagram.com/reel/<shortcode>/` URL as `reelUrl` and keep `reelApproval` as `pending` until the seller confirms it shows that exact garment. Private previews embed a pending Reel with an explicit unverified label; customer-facing exports must omit it until confirmed.
-2. Provide local source paths and only the observations that are visibly supported.
-3. Run:
+Profile collection follows display order including pinned posts. The number of posts collected and the number of distinct garments are different quantities. Fewer than 100 accessible posts is a valid partial intake and must remain visible in job metadata.
 
-```bash
-npm run intake -- --manifest /path/to/intake.json --batch seller-collection-oct-2026
-npm run review -- --batch seller-collection-oct-2026
-npm run build -- --batch seller-collection-oct-2026
-```
+## ChatGPT account
 
-4. Open `dist/seller-collection-oct-2026/index.html` locally and send the seller the review output, not a public catalogue link.
-5. Collect missing facts and update `workspace/batches/<batch>/batch.json` only after the seller confirms them.
-6. Change item state from `needs-seller-review` to `approved-for-publish` only after all required commercial facts are `seller-confirmed`.
+`codex login status` should report **Logged in using ChatGPT**. Sign in using `codex login` when needed. The worker uses explicit image attachments and structured output, caches per-post observations, then checks candidate product merges visually. It does not use a ChatGPT browser session or read/export auth tokens.
 
-## Import a public Instagram profile for a private draft
+Rate limits and auth failures leave the source archive available. Restore access and retry the analysis stage.
 
-Only use this for a seller who has asked for a catalogue sample, or for internal prospecting material that is never published or represented as an authorised catalogue. The importer is read-only: it uses the existing dedicated local Instagram session, collects a limited number of public post/Reel source images, saves original permalinks, and creates an intentionally unreviewed intake manifest.
+## Playable Reels
 
-```bash
-npm run import:instagram -- --profile https://www.instagram.com/SELLER_HANDLE/ --limit 12
-npm run intake -- --manifest workspace/incoming/SELLER_HANDLE-YYYY-MM-DD/intake.json --batch seller-handle-import-YYYY-MM-DD
-```
+Each product retains original Instagram permalinks. The importer saves a video only when the ordinary browser session exposes a supported media URL; it never bypasses access controls. Local videos use native playback and support byte-range seeking. Otherwise the catalogue uses an Instagram iframe and original-link fallback.
 
-Before anything customer-facing, obtain seller permission and seller-confirmed product facts. Never use the imported output to make price, fabric, embroidery, or availability claims.
+A Reel attached by the AI is a proposed garment match until reviewed. Multiple Reels can belong to one product; editing the first original URL does not discard the others.
 
-## What the pipeline provides now
+## Shopper photo try-on
 
-- copies local source media into a batch archive;
-- creates a transparent source-to-product audit record;
-- reports missing seller confirmation;
-- builds a mobile-friendly private product-card preview;
-- creates product-specific WhatsApp enquiry links when a seller number is supplied.
-- embeds the original public Instagram Reel on private review cards, with an Instagram fallback link and an unverified label until seller confirmation.
+The buyer selects a garment, uploads a full-length adult photo and explicitly requests a try-on after accepting photo processing. Uploading or browsing alone never calls FASHN.
 
-## What it intentionally does not do yet
+The server supplies the source garment image, person image and detailed garment description to `tryon-max` at balanced / 1k, one output (currently 2 credits). Unsuitable multi-outfit sources are blocked by product eligibility. Check credit usage in the provider account; credit estimates are not a rupee invoice.
 
-- log into Instagram/WhatsApp;
-- scrape third-party content;
-- publish listings automatically;
-- call paid image-generation APIs;
-- infer fabric, pricing, sizes, or inventory from an image.
+Use `.env.local` for the key or a `FASHN_ENV_FILE` path. Never put a key in client-side JavaScript or commit it.
+
+A request ID and durable submission fence prevent accidental re-submission. **submission-unknown** means the provider may have accepted a request but did not return a reliable acknowledgement: inspect provider history before submitting a new request. Polling only checks the existing prediction.
+
+Input photos are removed on successful result retrieval. Jobs/results expire after 24 hours, with cleanup at startup and every minute while running. Delete in the try-on viewer to remove local media immediately. Deletion does not revoke provider processing or its own retention policies.
+
+## Local files
+
+- `workspace/batches/<batch>/batch.json`: sources, grouped products, observations, exclusions and seller facts.
+- `workspace/batches/<batch>/media/`: original photos and optional Reel videos.
+- `workspace/pipeline/`: durable jobs and structured analysis checkpoints.
+- `workspace/tryon/<id>/`: private generation job and temporary media.
+- `dist/`: legacy static previews.
+- `.env.local`: private service configuration.
+
+All these paths are ignored by Git. Preserve original source images for checking neckline, sleeves, borders and embroidery. A generated shopper preview never replaces that reference.
+
+## Local API
+
+| Route | Purpose |
+| --- | --- |
+| GET /api/pipeline | Service readiness and recent jobs |
+| POST /api/pipeline/run | Import and analyze a profile |
+| POST /api/pipeline/import | Import sources only |
+| POST /api/pipeline/analyze | Analyze an existing batch |
+| GET /api/jobs/:id | Read stage progress/results |
+| GET /api/batches | List collections |
+| GET /api/batches/:id | Read products and source evidence |
+| PATCH /api/batches/:id/items/:slug | Update seller facts and review |
+| GET /api/tryon/config | Provider configuration without secrets |
+| POST /api/tryon | Explicit paid generation with photo and consent |
+| GET /api/tryon/:id | Read/poll one existing prediction |
+| DELETE /api/tryon/:id | Remove local input/result media |
+
+The app binds to 127.0.0.1, checks browser origin and caps upload sizes. These operator routes and the ChatGPT login are not a public multi-tenant backend. Add seller authentication and shopper quotas/billing before public deployment.
+
+## Legacy CLI
+
+    npm run intake -- --manifest /path/to/intake.json --batch seller-collection
+    npm run review -- --batch seller-collection
+    npm run build -- --batch seller-collection
+    npm run import:instagram -- --profile https://www.instagram.com/SELLER/ --limit 100
+
+The static builder produces a private review draft, not the live try-on experience.
