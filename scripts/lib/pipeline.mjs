@@ -205,7 +205,7 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     const scratch = await mkdtemp(path.join(os.tmpdir(), "rd-catalog-analysis-"));
     try {
       const output = path.join(scratch, "answer.json");
-      const args = ["exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-c", "features.shell_tool=false", "-c", "web_search=\"disabled\"", "--output-schema", schemaFile, "--output-last-message", output, "--color", "never"];
+      const args = ["exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--disable", "image_generation", "-c", "features.shell_tool=false", "-c", "web_search=\"disabled\"", "--output-schema", schemaFile, "--output-last-message", output, "--color", "never"];
       for (const image of images) args.push("--image", image);
       args.push("-");
       const environment = { ...process.env }; delete environment.OPENAI_API_KEY; delete environment.CODEX_API_KEY;

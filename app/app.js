@@ -149,15 +149,16 @@ function renderCapabilities() {
   const instagramReady = capabilityReady(caps.instagram);
   const analysisCapability = caps.analysis || caps.codex;
   const analysisReady = capabilityReady(analysisCapability) && analysisCapability?.authenticated !== false;
-  const tryonReady = state.tryon?.enabled === true || capabilityReady(caps.tryon);
-  for (const [id, ready, label] of [["instagram", instagramReady, "Ready"], ["analysis", analysisReady, "ChatGPT account"], ["tryon", tryonReady, "Key configured"]]) {
+  const tryonCapability = state.tryon || caps.tryon;
+  const tryonReady = tryonCapability?.provider === "chatgpt" && capabilityReady(tryonCapability);
+  for (const [id, ready, label] of [["instagram", instagramReady, "Ready"], ["analysis", analysisReady, "ChatGPT account"], ["tryon", tryonReady, "ChatGPT account"]]) {
     const node = $(`#${id}-capability`); node.classList.toggle("ready", ready); node.textContent = ready ? label : state.capabilities === null && !state.pipelineError ? "Checking…" : "Setup needed";
   }
   const pending = state.jobs.some((job) => !done(job));
   $("#import-button").disabled = pending || !instagramReady || !analysisReady;
   $("#import-only-button").disabled = pending || !instagramReady;
   $("#analyze-button").disabled = !state.activeBatch || pending || !analysisReady;
-  $("#pipeline-note").textContent = state.pipelineError || (!analysisReady ? text(analysisCapability?.reason || analysisCapability?.message || "Connect your ChatGPT account in the local Codex CLI to enable image analysis and grouping.") : !instagramReady ? text(caps.instagram?.reason || caps.instagram?.message || "The local Instagram importer needs an authenticated Instagram session.") : "Analysis uses your signed-in ChatGPT account. Importing and reviewing do not trigger a paid virtual try-on.");
+  $("#pipeline-note").textContent = state.pipelineError || (!analysisReady ? text(analysisCapability?.reason || analysisCapability?.message || "Connect your ChatGPT account in the local Codex CLI to enable image analysis and grouping.") : !instagramReady ? text(caps.instagram?.reason || caps.instagram?.message || "The local Instagram importer needs an authenticated Instagram session.") : "Image analysis and preview generation use your signed-in ChatGPT account. Account usage limits apply.");
 }
 function renderJobs() {
   $("#jobs").innerHTML = state.jobs.slice(0, 4).map((job) => {
@@ -286,21 +287,20 @@ function renderReels(item, overlay, index = 0) {
   panel.innerHTML = `${list.length > 1 ? `<div class="reel-selector">${list.map((_, position) => `<button data-reel="${position}" class="${position === index ? "selected" : ""}">Reel ${position + 1}</button>`).join("")}</div>` : ""}${local || url ? `<div class="reel-player">${local ? `<video controls playsinline preload="metadata" ${photo(item) ? `poster="${esc(photo(item))}"` : ""} src="${esc(local)}"></video>` : `<iframe src="${esc(`${url}embed/`)}" title="${esc(item.title)} — seller Reel" loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`}<p class="reel-caption"><span>${entry.mixedProducts ? "Multi-look Reel · contains this garment and other outfits" : local ? "Original seller Reel · plays here" : "Instagram player · availability depends on the original post"}</span>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original ↗</a>` : ""}</p></div>` : '<p class="detail-intro">This source does not have a playable video URL. Add its original Instagram Reel during product review.</p>'}${entry.approval !== "seller-confirmed" ? '<p class="reel-status">Matched from the source content. Seller confirmation is pending in this private preview.</p>' : ""}`;
   $$("[data-reel]", panel).forEach((button) => button.addEventListener("click", () => renderReels(item, overlay, Number(button.dataset.reel))));
 }
-function tryonCost(config) {
-  const credits = config?.estimatedCredits ?? config?.estimatedCredits2;
-  return credits ? `${credits} provider credits per image` : "One paid provider generation";
-}
 function renderTryon(item, overlay) {
   const batchId = state.activeBatch.id;
   const itemSlug = item.slug || item.id;
   overlay.dataset.batchId = batchId;
   overlay.dataset.itemSlug = itemSlug;
-  const previous = getTryonReference(batchId, itemSlug);
+  const storedReference = getTryonReference(batchId, itemSlug);
+  const previous = storedReference?.provider === "chatgpt" ? storedReference : null;
   if (previous) state.requestId = previous.requestId;
   const config = state.tryon;
-  const enabled = config?.enabled === true && item.tryOn?.eligible !== false;
-  const reason = item.tryOn?.eligible === false ? item.tryOn.reason : config?.reason || config?.message || "Virtual try-on needs a configured FASHN API connection in this workspace.";
-  $("#tryon-panel", overlay).innerHTML = `<section class="tryon-card"><h3>A little more you.</h3><p>Choose a clear, full-length photo with your arms slightly away from your body. We’ll use this outfit as the garment reference.</p>${!enabled ? `<div class="provider-state"><strong>${item.tryOn?.eligible === false ? "This product needs a better reference" : "Try-on is not connected yet"}</strong>${esc(text(reason))}</div>` : ""}<label class="upload-zone" id="upload-zone"><span aria-hidden="true">↑</span><strong>Choose your photo</strong><small>JPEG, PNG or WebP · up to ${Math.round((config?.maxUploadBytes || 8 * 1024 * 1024) / 1024 / 1024)} MB<br>Previewed locally until you generate.</small><input id="person-photo" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose your full-length photo"></label><label class="consent"><input id="tryon-consent" type="checkbox"><span>I have permission to use this photo and agree to send it with this outfit to ${esc(config?.provider || "FASHN")} to create one virtual try-on image.</span></label><button id="generate-tryon" class="button button-primary button-block" disabled>Generate 1 try-on image <span>→</span></button><div class="tryon-meta">${enabled ? esc(tryonCost(config)) : "No generation is available until setup is complete."}${enabled && config?.generationMode ? ` · ${esc(config.generationMode)}` : ""}</div><p class="tryon-message" id="tryon-message" role="status"></p><div class="tryon-result" id="tryon-result"></div><p class="model-quality-note">AI preview of appearance, not a fit or embroidery guarantee. Use the original seller imagery for garment details.</p></section>`;
+  const chatgptConfigured = config?.provider === "chatgpt" && config?.enabled === true;
+  const enabled = chatgptConfigured && item.tryOn?.eligible !== false;
+  const providerChanging = config?.provider && config.provider !== "chatgpt";
+  const reason = item.tryOn?.eligible === false ? item.tryOn.reason : providerChanging ? "Preview generation is being switched to your signed-in ChatGPT account. It will be available when that connection is ready." : config?.reason || config?.message || "Sign in to ChatGPT in this workspace to enable image preview generation.";
+  $("#tryon-panel", overlay).innerHTML = `<section class="tryon-card"><h3>A little more you.</h3><p>Choose a clear, full-length photo with your arms slightly away from your body. We’ll use this outfit as the garment reference.</p>${!enabled ? `<div class="provider-state"><strong>${item.tryOn?.eligible === false ? "This product needs a better reference" : providerChanging ? "Switching to ChatGPT previews" : "ChatGPT preview setup is needed"}</strong>${esc(text(reason))}</div>` : ""}<label class="upload-zone" id="upload-zone"><span aria-hidden="true">↑</span><strong>Choose your photo</strong><small>JPEG, PNG or WebP · up to ${Math.round((config?.maxUploadBytes || 8 * 1024 * 1024) / 1024 / 1024)} MB<br>Previewed locally until you generate.</small><input id="person-photo" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Choose your full-length photo"></label><label class="consent"><input id="tryon-consent" type="checkbox"><span>I have permission to use this photo and agree to send it with this outfit to ChatGPT using this workspace account to generate one preview.</span></label><button id="generate-tryon" class="button button-primary button-block" disabled>Generate 1 preview via ChatGPT <span>→</span></button><div class="tryon-meta">${enabled ? "Uses the signed-in ChatGPT account · account usage limits apply." : "Preview generation will be available after ChatGPT setup is complete."}</div><p class="tryon-message" id="tryon-message" role="status"></p><div class="tryon-result" id="tryon-result"></div><p class="model-quality-note">AI preview of appearance, not a fit or embroidery guarantee. Use the original seller imagery for garment details.</p></section>`;
   const uploadInput = $("#person-photo", overlay);
   const consent = $("#tryon-consent", overlay);
   const generate = $("#generate-tryon", overlay);
@@ -308,11 +308,12 @@ function renderTryon(item, overlay) {
   uploadInput.addEventListener("change", async () => {
     const file = uploadInput.files?.[0];
     if (!file) return;
-    const reference = getTryonReference(batchId, itemSlug);
+    const savedReference = getTryonReference(batchId, itemSlug);
+    const reference = savedReference?.provider === "chatgpt" ? savedReference : null;
     const recoverRequest = reference && (!reference.jobId || ["submitting", "submission-unknown", "timed-out"].includes(reference.status));
     state.upload = null; state.requestId = recoverRequest ? reference.requestId : null;
     consent.checked = false; consent.disabled = false; generate.disabled = true;
-    generate.innerHTML = recoverRequest ? 'Recover this existing request <span>↻</span>' : 'Generate 1 try-on image <span>→</span>';
+    generate.innerHTML = recoverRequest ? 'Recover this existing request <span>↻</span>' : 'Generate 1 preview via ChatGPT <span>→</span>';
     const status = $("#tryon-message", overlay);
     status.textContent = "";
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) { status.textContent = "Choose a JPEG, PNG or WebP image."; uploadInput.value = ""; return; }
@@ -336,21 +337,21 @@ function renderTryon(item, overlay) {
     if (!enabled || !state.upload || !consent.checked || generate.disabled) return;
     generate.disabled = true; uploadInput.disabled = true; consent.disabled = true;
     const requestId = state.requestId || (state.requestId = crypto.randomUUID());
-    saveTryonReference(batchId, itemSlug, { requestId, jobId: getTryonReference(batchId, itemSlug)?.jobId || null, status: "submitting" });
-    $("#tryon-message", overlay).innerHTML = '<span class="spinner" aria-hidden="true"></span>Sending one generation request…';
+    saveTryonReference(batchId, itemSlug, { requestId, jobId: getTryonReference(batchId, itemSlug)?.jobId || null, status: "submitting", provider: "chatgpt" });
+    $("#tryon-message", overlay).innerHTML = '<span class="spinner" aria-hidden="true"></span>Creating one preview with ChatGPT…';
     try {
       const job = await api("/api/tryon", { method: "POST", body: JSON.stringify({ batchId, itemSlug, personImage: state.upload, consent: true, requestId }) });
-      saveTryonReference(batchId, itemSlug, { requestId, jobId: job.id, status: job.status });
+      saveTryonReference(batchId, itemSlug, { requestId, jobId: job.id, status: job.status, provider: "chatgpt" });
       if (state.dialog !== overlay) return;
       state.tryonJob = job;
       showTryonJob(job, overlay, updateButton);
     } catch (error) {
       if (state.dialog !== overlay) return;
-      $("#tryon-message", overlay).textContent = `${error.message} Retrying uses this same request ID, so an accepted request is not charged a second time.`;
+      $("#tryon-message", overlay).textContent = `${error.message} Retrying uses the same request ID to recover an accepted request rather than start another generation.`;
       uploadInput.disabled = false; consent.disabled = false; updateButton();
     }
   });
-  if (previous?.jobId) {
+  if (chatgptConfigured && previous?.jobId) {
     uploadInput.disabled = true; consent.disabled = true;
     $("#tryon-message", overlay).innerHTML = '<span class="spinner" aria-hidden="true"></span>Retrieving your existing try-on…';
     api(`/api/tryon/${encodeURIComponent(previous.jobId)}`).then((job) => {
@@ -360,7 +361,7 @@ function renderTryon(item, overlay) {
       $("#tryon-message", overlay).textContent = `Unable to retrieve the earlier request: ${error.message} Re-select the same photo to recover it with the same request ID.`;
       uploadInput.disabled = false; consent.disabled = false;
     });
-  } else if (previous) {
+  } else if (chatgptConfigured && previous) {
     $("#tryon-message", overlay).textContent = "An earlier request may already have been accepted. Re-select the same photo to recover it. The existing request ID will be reused.";
   }
 }
@@ -399,7 +400,7 @@ function showTryonJob(job, overlay, updateButton) {
     $("#generate-tryon", overlay).textContent = "Try-on generated";
   } else if (done(job)) {
     if (["deleted", "expired"].includes(job.status)) saveTryonReference(overlay.dataset.batchId, overlay.dataset.itemSlug, null);
-    status.textContent = text(job.error?.message || job.error || "The provider did not return a usable image.");
+    status.textContent = text(job.error?.message || job.error || "ChatGPT did not return a usable preview.");
     if (["submission-unknown", "timed-out"].includes(job.status)) $("#generate-tryon", overlay).textContent = "Check this existing request";
     $("#person-photo", overlay).disabled = false; $("#tryon-consent", overlay).disabled = false; updateButton();
   } else {

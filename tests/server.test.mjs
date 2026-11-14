@@ -4,7 +4,16 @@ import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { once } from "node:events";
-import { createCatalogServer, patchItem, validReel } from "../scripts/dev-server.mjs";
+import { createCatalogServer, patchItem, validReel, loadLocalSettings } from "../scripts/dev-server.mjs";
+
+test("legacy external provider dotenv paths are not followed", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "rd-catalog-settings-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, ".env.local"), "FASHN_ENV_FILE=unrelated.env\n");
+  await writeFile(path.join(root, "unrelated.env"), "RD_TEST_EXTERNAL_MARKER=must-not-load\n");
+  const settings = await loadLocalSettings(root);
+  assert.equal(settings.RD_TEST_EXTERNAL_MARKER, undefined);
+});
 
 test("Reel edits keep other matching source Reels and reject unsafe origins", () => {
   const item = { title: "Test", facts: {}, media: [{ kind: "instagram-reel", url: "https://www.instagram.com/reel/first/" }, { kind: "instagram-reel", url: "https://www.instagram.com/reel/second/" }] };
@@ -31,9 +40,9 @@ test("local HTTP flow: catalogue, progress, media seeking, mutations and origin 
   await writeFile(path.join(batchDir, "media", "reel.mp4"), Buffer.from("0123456789"));
   const item = { id: "one", slug: "one", title: "Lehenga", facts: { price: { value: null, status: "unknown" } }, media: [], audit: [] };
   await writeFile(path.join(batchDir, "batch.json"), JSON.stringify({ id: "test-batch", seller: { name: "Seller" }, collection: { name: "Test" }, items: [item] }));
-  let paidCalls = 0;
+  let generationCalls = 0;
   const pipeline = { capabilities: async () => ({ analysis: { enabled: true } }), listJobs: async () => [], getJob: async (id) => ({ id, status: "completed" }), startRun: async (body) => ({ id: "run", limit: body.limit }), startImport: async (body) => ({ id: "job", limit: body.limit }), startAnalyze: async (body) => ({ id: "job", batchId: body.batchId }) };
-  const tryon = { config: () => ({ enabled: true, estimatedCredits: 2 }), create: async () => { paidCalls++; return { id: "tryon", status: "processing" }; }, get: async (id) => ({ id, status: "processing" }), remove: async () => ({ deleted: true }), media: async () => ({ data: Buffer.from("image"), contentType: "image/png" }) };
+  const tryon = { config: () => ({ enabled: true, provider: "chatgpt", requiresApiKey: false }), create: async () => { generationCalls++; return { id: "tryon", status: "processing" }; }, get: async (id) => ({ id, status: "processing" }), remove: async () => ({ deleted: true }), media: async () => ({ data: Buffer.from("image"), contentType: "image/png" }) };
   const server = await createCatalogServer({ root, pipeline, tryon });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   t.after(async () => { await new Promise((resolve) => server.close(resolve)); await rm(root, { recursive: true, force: true }); });
@@ -47,16 +56,16 @@ test("local HTTP flow: catalogue, progress, media seeking, mutations and origin 
   assert.equal((await request("/api/pipeline/analyze", "POST", { batchId: "test-batch" })).status, 202);
   const range = await request("/media/test-batch/reel.mp4", "GET", null, { range: "bytes=2-4" });
   assert.equal(range.status, 206); assert.equal(await range.text(), "234");
-  assert.equal((await request("/api/tryon/config")).status, 200);
-  assert.equal(paidCalls, 0, "reading the catalogue never spends provider credits");
+  assert.equal((await (await request("/api/tryon/config")).json()).provider, "chatgpt");
+  assert.equal(generationCalls, 0, "reading the catalogue never starts image generation");
   assert.equal((await request("/api/tryon", "POST", { consent: true }, { origin: "https://other-site.example" })).status, 403);
-  assert.equal(paidCalls, 0, "a cross-site request cannot submit a paid generation");
+  assert.equal(generationCalls, 0, "a cross-site request cannot submit image generation");
   assert.equal((await request("/api/batches/test-batch/items/one", "PATCH", { title: "Updated", approveForPublish: true })).status, 400);
   assert.equal(JSON.parse(await readFile(path.join(batchDir, "batch.json"), "utf8")).items[0].title, "Lehenga", "failed approval is atomic");
   assert.equal((await request("/api/batches/test-batch/items/one", "PATCH", { title: "Updated" })).status, 200);
   assert.equal((await (await request("/api/batches/test-batch")).json()).items[0].title, "Updated");
   assert.equal((await request("/api/tryon", "POST", { consent: true })).status, 202);
-  assert.equal(paidCalls, 1);
+  assert.equal(generationCalls, 1);
   assert.equal((await request("/api/tryon/tryon", "DELETE")).status, 200);
   assert.equal((await request("/workspace/batches/test-batch/batch.json")).status, 404);
 });

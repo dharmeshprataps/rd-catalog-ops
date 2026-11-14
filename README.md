@@ -18,13 +18,13 @@ The **import-only** and **analyze collection** actions let you resume or re-run 
 2. **Visual filtering:** attach source images to the signed-in Codex CLI. Record suitability, mixed outfits, obstruction and visible garment design. Captions are treated as untrusted source text.
 3. **Product grouping:** propose matches using the observed design and visually verify candidate merges against representative images. Similar colours alone do not establish the same product.
 4. **Catalogue:** keep the original photo and source Reels attached to each garment. Play saved videos in a native player; otherwise use the original Instagram embed with a source link fallback.
-5. **Shopper try-on:** accept a JPEG/PNG/WebP photo, transfer the selected complete outfit through FASHN Try-On Max, and show the locally saved result. Generation happens only after a shopper explicitly submits with consent.
+5. **Shopper try-on:** accept a JPEG/PNG/WebP photo and generate a preview through the signed-in ChatGPT account using Codex's built-in image generation. The shopper photo and selected garment are separate image references, accompanied by the observed garment design. Generation happens only after a shopper explicitly submits with consent.
 
 Commercial details such as price, sizes, fabric, work type and availability remain unknown until seller confirmation. Try-on is an appearance preview, not a measurement or fit guarantee.
 
 ## ChatGPT account connection
 
-The analysis worker uses `codex exec` with cached ChatGPT sign-in, image attachments and a strict JSON schema. It runs with a read-only sandbox, without user-configured tools, and does not automate chatgpt.com or copy authentication tokens. Account rate limits still apply.
+The analysis worker uses `codex exec` with cached ChatGPT sign-in, image attachments and a strict JSON schema. It runs with a read-only sandbox, without user-configured tools, and does not automate chatgpt.com or copy authentication tokens. The try-on worker uses the same login with native image generation and a dedicated job directory. Account rate limits apply to both stages.
 
 Check the connection with:
 
@@ -34,13 +34,15 @@ If needed, run `codex login` yourself. Official documentation: [authentication](
 
 This account-backed worker is for the trusted local operator. Do not expose its execution endpoints as an unrestricted public service.
 
-## Try-on configuration
+## ChatGPT try-on
 
-Copy the fields you need from `.env.example` into ignored `.env.local`. Set `FASHN_API_KEY` there, or point `FASHN_ENV_FILE` at an existing private dotenv file. Keys remain server-side.
+No external provider or OpenAI API key is required. The worker uses the CLI's built-in `image_generation` capability and the existing ChatGPT sign-in. You can optionally set `CODEX_BIN` in ignored `.env.local` to use a particular local executable.
 
-Try-on uses one **balanced / 1k** image per explicit submit (currently 2 FASHN credits). Failed or uncertain submissions are not automatically resubmitted. A repeated request ID reuses the existing job. Uploads are removed after completion; results expire after 24 hours while the server runs and can be deleted immediately from the viewer. Local deletion does not cancel an already accepted provider request or control FASHN's retention.
+Each explicit submit requests one preview using the native GPT Image tool. This consumes included Codex usage, subject to the account's limits. The worker never switches to a paid API or another image provider. [Official image-generation documentation](https://learn.chatgpt.com/docs/image-generation) describes support for the CLI and reference images.
 
-The route is implemented and tested with a fake provider; a live result requires a valid key, a suitable garment source and the user's photo. The app never substitutes a mock result.
+Repeated request IDs reuse the existing job. Interrupted or uncertain generation is not automatically repeated. A completed result requires evidence of an actual image-generation tool call and a valid generated image; final text claiming success is insufficient. Source uploads are removed after completion, results expire after 24 hours while the server runs, and the viewer can delete local media immediately. Local deletion does not control OpenAI's own retention or recover account usage already consumed.
+
+The route is tested with a simulated CLI; a real try-on still needs a shopper photo and a suitable garment reference. The app never substitutes a mock image. This is a trusted local account worker; sharing a hosted shopper UI requires controlled access, queues and limits rather than exposing the Codex worker directly.
 
 ## Instagram access and Reel playback
 

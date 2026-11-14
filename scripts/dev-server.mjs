@@ -85,7 +85,6 @@ export async function loadLocalSettings(root) {
   };
   await load(path.join(root, ".env"));
   await load(path.join(root, ".env.local"));
-  if (settings.FASHN_ENV_FILE) await load(path.resolve(root, settings.FASHN_ENV_FILE));
   return settings;
 }
 export async function createCatalogServer({ root = process.cwd(), pipeline: injectedPipeline, tryon: injectedTryon } = {}) {
@@ -96,7 +95,7 @@ export async function createCatalogServer({ root = process.cwd(), pipeline: inje
   const batchFile = (id) => path.join(batchesRoot, checkedId(id), "batch.json");
   const getBatch = async (id) => JSON.parse(await readFile(batchFile(id), "utf8"));
   const pipeline = injectedPipeline || createPipelineService({ root, codexBin: settings.CODEX_BIN, runtimeRoot: settings.INSTAGRAM_RUNTIME_ROOT });
-  const tryon = injectedTryon || createTryonService({ root, getBatch, apiKey: settings.FASHN_API_KEY });
+  const tryon = injectedTryon || createTryonService({ root, getBatch, codexBin: settings.CODEX_BIN });
   const sweep = () => tryon.cleanup?.().catch(() => {});
   sweep();
   const sweepTimer = setInterval(sweep, 60_000);

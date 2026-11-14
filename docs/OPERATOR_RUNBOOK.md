@@ -28,15 +28,15 @@ A Reel attached by the AI is a proposed garment match until reviewed. Multiple R
 
 ## Shopper photo try-on
 
-The buyer selects a garment, uploads a full-length adult photo and explicitly requests a try-on after accepting photo processing. Uploading or browsing alone never calls FASHN.
+The buyer selects a garment, uploads a full-length photo and explicitly requests a try-on after accepting photo processing. Uploading or browsing alone never generates an image.
 
-The server supplies the source garment image, person image and detailed garment description to `tryon-max` at balanced / 1k, one output (currently 2 credits). Unsuitable multi-outfit sources are blocked by product eligibility. Check credit usage in the provider account; credit estimates are not a rupee invoice.
+The server starts a local Codex worker using the existing ChatGPT sign-in and built-in image generation. It supplies the person photo as the identity reference, the garment photo as the outfit reference, and the detailed garment observations in the prompt. Unsuitable multi-outfit sources are blocked by product eligibility. Each request asks for one image and consumes included account usage. The worker never switches to another provider or a paid API.
 
-Use `.env.local` for the key or a `FASHN_ENV_FILE` path. Never put a key in client-side JavaScript or commit it.
+No API key is required. `codex login status` must report ChatGPT sign-in and `codex features list` must include the enabled native `image_generation` capability. Check [official image generation guidance](https://learn.chatgpt.com/docs/image-generation) for CLI support.
 
-A request ID and durable submission fence prevent accidental re-submission. **submission-unknown** means the provider may have accepted a request but did not return a reliable acknowledgement: inspect provider history before submitting a new request. Polling only checks the existing prediction.
+A request ID and durable job record prevent accidental re-submission. An interrupted or uncertain run can have consumed usage, so it is never automatically repeated. Polling reads the existing job. Completion requires a successful image-generation tool event and a validated image artifact, rather than trusting the worker's final prose.
 
-Input photos are removed on successful result retrieval. Jobs/results expire after 24 hours, with cleanup at startup and every minute while running. Delete in the try-on viewer to remove local media immediately. Deletion does not revoke provider processing or its own retention policies.
+Input photos are removed after successful result retrieval. Jobs/results expire after 24 hours, with cleanup at startup and every minute while running. Delete in the try-on viewer to remove local media immediately. Local deletion does not control OpenAI's retention or undo already consumed usage.
 
 ## Local files
 
@@ -61,9 +61,9 @@ All these paths are ignored by Git. Preserve original source images for checking
 | GET /api/batches | List collections |
 | GET /api/batches/:id | Read products and source evidence |
 | PATCH /api/batches/:id/items/:slug | Update seller facts and review |
-| GET /api/tryon/config | Provider configuration without secrets |
-| POST /api/tryon | Explicit paid generation with photo and consent |
-| GET /api/tryon/:id | Read/poll one existing prediction |
+| GET /api/tryon/config | ChatGPT login and native image-generation readiness |
+| POST /api/tryon | Generate one account-backed preview with photo and consent |
+| GET /api/tryon/:id | Read the existing local generation job |
 | DELETE /api/tryon/:id | Remove local input/result media |
 
 The app binds to 127.0.0.1, checks browser origin and caps upload sizes. These operator routes and the ChatGPT login are not a public multi-tenant backend. Add seller authentication and shopper quotas/billing before public deployment.
