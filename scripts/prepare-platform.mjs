@@ -7,21 +7,28 @@ const hosted = path.join(root, 'platform/hosted');
 const publicRoot = path.join(hosted, 'public');
 await mkdir(path.join(publicRoot, 'seller'), { recursive: true });
 await mkdir(path.join(hosted, 'server'), { recursive: true });
-for (const name of ['app.js', 'styles.css', 'index.html']) {
+for (const name of ['app.js', 'styles.css', 'index.html', 'contract.js']) {
   await cp(path.join(root, 'preview', name), path.join(publicRoot, name));
+}
+for (const name of ['app.js', 'styles.css', 'index.html']) {
   await cp(path.join(root, 'platform/seller', name), path.join(publicRoot, 'seller', name));
 }
 for (const name of await readdir(path.join(root, 'platform/backend'))) {
   if (name.endsWith('.mjs')) await cp(path.join(root, 'platform/backend', name), path.join(hosted, 'server', name));
 }
-// Reuse only the previously reviewed public sample export, never private intake directories.
+// The application build never needs a seller batch. An optional, explicitly
+// read-only demo fixture is served by the BFF, not embedded in a storefront.
 const sample = path.join(root, 'workspace/sites/approved-sample-assets/dist');
-const marker = JSON.parse(await readFile(path.join(sample, '.preview-build.json'), 'utf8'));
-if (!JSON.stringify(marker).includes('prateekandchander-pipeline-proof-2026-11-14')) throw new Error('Unexpected sample export');
-await cp(path.join(sample, 'catalogue.json'), path.join(publicRoot, 'catalogue.json'));
+let catalogue=null;
+try {
+  const marker=JSON.parse(await readFile(path.join(sample,'.preview-build.json'),'utf8'));
+  if(!JSON.stringify(marker).includes('prateekandchander-pipeline-proof-2026-11-14'))throw new Error('Unexpected sample export');
+  catalogue=JSON.parse(await readFile(path.join(sample,'catalogue.json'),'utf8'));
+} catch(error) { if(error.code!=='ENOENT')throw error; }
+await rm(path.join(publicRoot,'catalogue.json'),{force:true});
+await writeFile(path.join(hosted,'server/demo-catalogue.mjs'),`// Optional backend demonstration fixture, never a live shop.\nexport const demoCatalogue = ${JSON.stringify(catalogue).replaceAll('<','\\u003c')};\n`);
 await mkdir(path.join(publicRoot, 'media'), { recursive: true });
-const catalogue = JSON.parse(await readFile(path.join(sample, 'catalogue.json'), 'utf8'));
-const files = new Set(catalogue.products.flatMap(p => [...p.photos, ...p.reels].map(m => m.filename).filter(Boolean)));
+const files = new Set((catalogue?.products||[]).flatMap(p => [...p.photos, ...p.reels].map(m => m.filename).filter(Boolean)));
 for (const name of files) {
   if (!/^[a-zA-Z0-9._-]+$/.test(name)) throw new Error('Invalid public asset');
   const src = path.join(sample, 'media', name);
@@ -40,4 +47,4 @@ await shell('seller', 'seller/index.html');
 await shell('s/[slug]', 'index.html');
 await rm(path.join(publicRoot, 'index.html'));
 await rm(path.join(publicRoot, 'seller/index.html'));
-console.log(JSON.stringify({ hosted, sampleProducts: catalogue.products.length, sampleFiles: files.size }));
+console.log(JSON.stringify({ hosted, fixedStorefront:true, sampleProducts: catalogue?.products.length||0, sampleFiles: files.size }));

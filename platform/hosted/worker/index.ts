@@ -3,6 +3,8 @@ import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
 import { handlePlatformRequest } from '../server/service.mjs';
 import { handleTryonRequest } from '../server/tryon-queue.mjs';
+import { handleStorefrontRequest } from '../server/storefront-bff.mjs';
+import { demoCatalogue } from '../server/demo-catalogue.mjs';
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
@@ -29,6 +31,7 @@ const worker = {
       const path = new URL(request.url).pathname;
       // These bounded standard Request handlers own their upload parsing. Do not
       // feed video multipart bodies through React's progressive-action parser.
+      if (path.startsWith('/api/storefront/')) return handleStorefrontRequest(request, env, { demoCatalogue });
       if (path.startsWith('/api/platform/tryon')) return handleTryonRequest(request, env);
       if (path.startsWith('/api/platform/')) return handlePlatformRequest(request, env);
       return handler.fetch(request, env, ctx);

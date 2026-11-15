@@ -1,3 +1,7 @@
+import { readStorefrontResponse } from './contract.js';
+
+// All structure, controls and styling belong to this frontend. The BFF may
+// supply only a validated versioned read model for the URL-selected mode.
 const $ = (selector, root = document) => root.querySelector(selector);
 const grid = $('#shop-grid');
 const overlay = $('#product-modal');
@@ -16,6 +20,7 @@ let tryonConfig = { available: false, reason: 'The try-on service is not availab
 const shopMatch = location.pathname.match(/^\/s\/([a-z0-9][a-z0-9-]{0,79})\/?$/i);
 const shopSlug = shopMatch ? shopMatch[1] : '';
 const isStore = Boolean(shopSlug);
+const validStorefrontRoute = isStore || location.pathname === '/' || location.pathname === '/index.html';
 const tryonJobs = new Map();
 const tryonPending = new Set();
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -874,14 +879,15 @@ $('#clear-filters').addEventListener('click', () => {
 
 async function init() {
   try {
-    const response = await fetch(isStore ? `/api/platform/shop/${encodeURIComponent(shopSlug)}` : './catalogue.json', { method: 'GET', credentials: 'omit', mode: 'same-origin' });
-    if (!response.ok) throw new Error('Catalogue unavailable');
-    const catalogue = await response.json();
-    if (!Array.isArray(catalogue.products)) throw new Error('Invalid catalogue');
+    if (!validStorefrontRoute) throw new Error('Unknown storefront route');
+    const response = await fetch(isStore ? `/api/storefront/v1/shops/${encodeURIComponent(shopSlug)}` : '/api/storefront/v1/demo', { method: 'GET', credentials: 'omit', mode: 'same-origin', redirect: 'error' });
+    // Validate the entire read model before any server data reaches the fixed UI.
+    const catalogue = await readStorefrontResponse(response, { mode: isStore ? 'shop' : 'demo', slug: shopSlug });
     products = catalogue.products;
-    seller = catalogue.seller || {};
+    seller = catalogue.shop;
+    tryonConfig = catalogue.capabilities.tryOn;
     const sellerName = text(seller.name);
-    const handle = text(seller.handle);
+    const handle = text(seller.instagramHandle);
     $('#seller-handle').textContent = handle ? (handle.startsWith('@') ? handle : `@${handle}`) : sellerName || 'THE COLLECTION';
     if (sellerName) document.title = `${sellerName} — ${isStore ? 'Shop the collection' : 'Collection preview'} · rd.ai studio`;
     if (isStore) {
@@ -907,14 +913,8 @@ async function init() {
       document.querySelector('meta[name="description"]').content = `Explore ${storeName}’s collection and enquire directly with the store.`;
       $('#store-contact').replaceChildren(contactContent());
       $('#store-contact').hidden = false;
-      try {
-        const config = await apiJson(`/api/platform/tryon/config?shop=${encodeURIComponent(shopSlug)}`);
-        tryonConfig = { available: config.available === true, reason: text(config.reason), requiresSignIn: config.requiresSignIn === true, maxPhotoBytes: Number(config.maxPhotoBytes) || MAX_PHOTO_BYTES };
-      } catch {
-        tryonConfig = { available: false, reason: 'The try-on service could not be reached. You can still enquire with the seller.' };
-      }
-    } else if (text(catalogue.notice)) {
-      $('#catalogue-notice').textContent = `${text(catalogue.notice)} Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.`;
+    } else {
+      $('#catalogue-notice').textContent = 'This is a read-only sample, not a seller-confirmed catalogue. Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.';
     }
     $('#hero-product-count').textContent = `${products.length} ${products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
     const heroProduct = products.find(product => photosFor(product).length);

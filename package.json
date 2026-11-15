@@ -6,7 +6,8 @@
   "scripts": {
     "intake": "node scripts/catalog.mjs intake",
     "review": "node scripts/catalog.mjs review",
-    "build": "node scripts/catalog.mjs build",
+    "build": "node scripts/build-platform.mjs",
+    "build:legacy": "node scripts/catalog.mjs build",
     "demo": "node scripts/catalog.mjs demo",
     "dev": "node scripts/dev-server.mjs",
     "dev:seller": "npm --prefix platform/hosted run dev -- --hostname 127.0.0.1 --port 4184",
@@ -18,7 +19,8 @@
     "test:browser": "node scripts/browser-smoke.mjs",
     "test:preview:browser": "node scripts/preview-browser-smoke.mjs",
     "export:preview": "node scripts/export-shopper-preview.mjs",
-    "import:instagram": "node scripts/import-instagram-profile.mjs"
+    "import:instagram": "node scripts/import-instagram-profile.mjs",
+    "plan:instagram": "node scripts/instagram-intake-plan.mjs"
   },
   "engines": {
     "node": ">=20.11"

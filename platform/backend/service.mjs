@@ -1,17 +1,16 @@
 import { createD1Repository, RepositoryConflict } from './repository.mjs';
 import { Buffer } from 'node:buffer';
 import { decodeQueueImage } from './tryon-queue.mjs';
+import { CatalogError as HttpError, fail, plain, strictObject, createCatalogProduct, updateCatalogProduct, productView, publicProduct } from './catalog-commands.mjs';
+import { submitCatalogIntake, listCatalogIntakes } from './intake.mjs';
+export { canonicalReelUrl } from './catalog-commands.mjs';
 
 const MAX_JSON = 16 * 1024;
 const PHOTO_LIMIT = 8 * 1024 * 1024;
 const VIDEO_LIMIT = 25 * 1024 * 1024;
 const UPLOAD_BODY_LIMIT = VIDEO_LIMIT + 64 * 1024;
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
-const PRODUCT_KEYS = ['title','description','price','sizes','fabric','work','availability','colour','category','reelUrl','photoMediaId','videoMediaId','status','factsConfirmed'];
 const SHOP_KEYS = ['name','slug','instagramHandle','whatsappNumber','description'];
-const LIMITS = { title:160,description:2000,price:64,sizes:240,fabric:160,work:300,availability:160,colour:100,category:100 };
-class HttpError extends Error { constructor(status,message) { super(message); this.status = status; } }
-const fail = (status,message) => { throw new HttpError(status,message); };
 const json = (data,status = 200,extraHeaders = {}) => new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff',...extraHeaders}});
 const nowDate = (options) => { const value = options.now?.() ?? new Date(); return value instanceof Date ? value : new Date(value); };
 const stamp = (options) => nowDate(options).toISOString();
@@ -27,16 +26,6 @@ function requireUser(request) { const user = identity(request); if (!user) fail(
 function requireOrigin(request) {
   const origin = request.headers.get('origin');
   if (!origin || origin !== new URL(request.url).origin || request.headers.get('sec-fetch-site') === 'cross-site') fail(403,'This request must come from this site.');
-}
-function plain(value,key,max,{empty = true} = {}) {
-  if (typeof value !== 'string') fail(400,`${key} must be text.`);
-  const result = value.trim();
-  if (result.length > max || (!empty && !result) || /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(result)) fail(400,`${key} is invalid or too long.`);
-  return result;
-}
-function strictObject(data,keys) {
-  if (!data || typeof data !== 'object' || Array.isArray(data)) fail(400,'Expected a JSON object.');
-  for (const key of Object.keys(data)) if (!keys.includes(key)) fail(400,`Unknown field: ${key.slice(0,80)}.`);
 }
 async function boundedBytes(request,max) {
   const length = request.headers.get('content-length');
@@ -62,13 +51,6 @@ async function readJSON(request) {
   try { return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)); }
   catch { fail(400,'Invalid JSON.'); }
 }
-export function canonicalReelUrl(value) {
-  if (value === '') return '';
-  const input = plain(value,'reelUrl',500);
-  let url; try { url = new URL(input); } catch { fail(400,'Use an Instagram Reel or post link.'); }
-  if (url.protocol !== 'https:' || !['instagram.com','www.instagram.com'].includes(url.hostname.toLowerCase()) || url.port || url.username || url.password || !/^\/(reel|p|tv)\/[A-Za-z0-9_-]{5,64}\/?$/.test(url.pathname)) fail(400,'Use an Instagram Reel or post link.');
-  return `https://www.instagram.com${url.pathname.replace(/\/$/,'')}/`;
-}
 function shopInput(data,existing) {
   strictObject(data,SHOP_KEYS);
   const result = {...existing};
@@ -82,64 +64,6 @@ function shopInput(data,existing) {
 }
 const shopView = (shop) => shop ? {id:shop.id,name:shop.name,slug:shop.slug,instagramHandle:shop.instagram_handle,whatsappNumber:shop.whatsapp_number,description:shop.description} : null;
 const mediaView = (media) => media ? {id:media.id,url:`/api/platform/media/${media.id}`,mimeType:media.mime_type,size:media.byte_size,kind:media.kind} : null;
-function sizesString(value) {
-  if (Array.isArray(value)) {
-    if (value.length > 30) fail(400,'Too many sizes.');
-    value = value.map((entry) => plain(entry,'sizes',32,{empty:false})).join(', ');
-  }
-  return plain(value,'sizes',LIMITS.sizes);
-}
-function productInput(data,existing,isUpdate) {
-  strictObject(data,isUpdate ? [...PRODUCT_KEYS,'version'] : PRODUCT_KEYS);
-  const result = {...existing};
-  for (const key of Object.keys(LIMITS)) {
-    if (!Object.hasOwn(data,key)) continue;
-    let value = data[key];
-    if (key === 'price' && typeof value === 'number' && Number.isFinite(value)) value = String(value);
-    if (key === 'sizes') result.sizes_json = JSON.stringify(sizesString(value));
-    else result[key] = plain(value,key,LIMITS[key]);
-  }
-  if (Object.hasOwn(data,'reelUrl')) result.reel_url = canonicalReelUrl(data.reelUrl);
-  for (const [field,column] of [['photoMediaId','photo_media_id'],['videoMediaId','video_media_id']]) {
-    if (!Object.hasOwn(data,field)) continue;
-    if (data[field] !== null && (typeof data[field] !== 'string' || !ID.test(data[field]))) fail(400,`${field} is invalid.`);
-    result[column] = data[field];
-  }
-  if (Object.hasOwn(data,'status')) {
-    if (!['draft','published','archived'].includes(data.status)) fail(400,'Invalid product status.');
-    result.status = data.status;
-  }
-  // Changing facts or their source needs a fresh explicit seller confirmation.
-  const changedFacts = ['title','description','price','sizes','fabric','work','availability','colour','category','reelUrl','photoMediaId','videoMediaId'].some((key) => Object.hasOwn(data,key));
-  if (changedFacts) result.facts_confirmed = 0;
-  if (Object.hasOwn(data,'factsConfirmed')) {
-    if (typeof data.factsConfirmed !== 'boolean') fail(400,'factsConfirmed must be true or false.');
-    result.facts_confirmed = data.factsConfirmed ? 1 : 0;
-  }
-  return result;
-}
-function storedSizes(product) { try { const value = JSON.parse(product.sizes_json); return Array.isArray(value) ? value.join(', ') : String(value ?? ''); } catch { return ''; } }
-async function validateMediaBindings(product,repository) {
-  for (const [column,kind] of [['photo_media_id','photo'],['video_media_id','video']]) {
-    if (!product[column]) continue;
-    const media = await repository.getMedia(product[column]);
-    if (!media || media.shop_id !== product.shop_id || media.kind !== kind) fail(400,`Choose a ${kind} uploaded to your shop.`);
-  }
-}
-function validatePublish(product,shop) {
-  if (product.status !== 'published') return;
-  if (!shop.whatsapp_number) fail(400,'Add your WhatsApp number before publishing.');
-  if (!product.title || !(product.reel_url || product.photo_media_id || product.video_media_id) || !product.price || !storedSizes(product) || !product.fabric || !product.work || !product.availability || !product.facts_confirmed) fail(400,'Confirm title, source, price, sizes, fabric, work and availability before publishing.');
-}
-async function productView(product,repository) {
-  const [photo,video] = await Promise.all([product.photo_media_id ? repository.getMedia(product.photo_media_id) : null,product.video_media_id ? repository.getMedia(product.video_media_id) : null]);
-  return {id:product.id,title:product.title,description:product.description,price:product.price,sizes:storedSizes(product),fabric:product.fabric,work:product.work,availability:product.availability,colour:product.colour,category:product.category,reelUrl:product.reel_url,photoMediaId:product.photo_media_id,videoMediaId:product.video_media_id,photoMedia:mediaView(photo),videoMedia:mediaView(video),status:product.status,factsConfirmed:Boolean(product.facts_confirmed),version:product.version};
-}
-function publicProduct(product) {
-  const reels = [];
-  if (product.reel_url || product.video_media_id) reels.push({...product.reel_url ? {url:product.reel_url} : {},...product.video_media_id ? {mediaUrl:`/api/platform/media/${product.video_media_id}`} : {}});
-  return {id:product.id,title:product.title,description:product.description,price:product.price,sizes:storedSizes(product),fabric:product.fabric,work:product.work,availability:product.availability,colour:product.colour,category:product.category,reelUrl:product.reel_url,photos:product.photo_media_id ? [{url:`/api/platform/media/${product.photo_media_id}`}] : [],reels,design:{colour:product.colour,category:product.category,silhouette:product.description,embroidery:product.work,uncertainties:[]}};
-}
 async function requireShop(request,repository) { const user = requireUser(request); const shop = await repository.getShopByOwner(user.id); if (!shop) fail(404,'Create your shop first.'); return shop; }
 export function validateMediaBytes(bytes) {
   const type = sniff(bytes);
@@ -249,7 +173,7 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       const repository = options.repository ?? createD1Repository(env.DB);
       return json({user,shop:shopView(await repository.getShopByOwner(user.id))});
     }
-    if (path === 'shop' || path === 'products' || path === 'uploads' || /^products\/[^/]+$/.test(path)) requireUser(request);
+    if (path === 'shop' || path === 'products' || path === 'uploads' || path === 'intake' || /^products\/[^/]+$/.test(path)) requireUser(request);
     const repository = options.repository ?? createD1Repository(env.DB);
     if (path === 'shop' && ['POST','PATCH'].includes(method)) {
       const user = requireUser(request);
@@ -267,28 +191,24 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       return json({products:await Promise.all((await repository.listProducts(shop.id)).map((item) => productView(item,repository)))});
     }
     if (path === 'products' && method === 'POST') {
-      const shop = await requireShop(request,repository);
-      if ((await repository.listProducts(shop.id)).length >= 500) fail(409,'Your shop has reached its product limit.');
-      const date = stamp(options);
-      const product = productInput(await readJSON(request),{id:newId(),shop_id:shop.id,title:'',description:'',price:'',sizes_json:'""',fabric:'',work:'',availability:'',colour:'',category:'',reel_url:'',photo_media_id:null,video_media_id:null,status:'draft',facts_confirmed:0,version:1,created_at:date,updated_at:date},false);
-      await validateMediaBindings(product,repository); validatePublish(product,shop);
-      const saved = await repository.createProduct(product);
-      if (!saved) fail(409,'Your shop has reached its product limit.');
+      const shop=await requireShop(request,repository);
+      const saved=await createCatalogProduct({repository,shop,data:await readJSON(request),now:options.now});
       return json({product:await productView(saved,repository)},201);
     }
-    const productRoute = /^products\/([^/]+)$/.exec(path);
-    if (productRoute && method === 'PATCH') {
-      const shop = await requireShop(request,repository);
-      const existing = await repository.getProduct(productRoute[1],shop.id);
-      if (!existing) fail(404,'Product not found.');
-      const data = await readJSON(request);
-      if (!Number.isSafeInteger(data?.version) || data.version < 1) fail(400,'Include the product version when saving.');
-      if (data.version !== existing.version) fail(409,'This product changed. Reload it before saving.');
-      const product = productInput(data,existing,true); product.version += 1; product.updated_at = stamp(options);
-      await validateMediaBindings(product,repository); validatePublish(product,shop);
-      const saved = await repository.updateProduct(product,data.version);
-      if (!saved) fail(409,'This product changed. Reload it before saving.');
+    const productRoute=/^products\/([^/]+)$/.exec(path);
+    if(productRoute&&method==='PATCH'){
+      const shop=await requireShop(request,repository);
+      const saved=await updateCatalogProduct({repository,shop,id:productRoute[1],data:await readJSON(request),now:options.now});
       return json({product:await productView(saved,repository)});
+    }
+    if(path==='intake'&&method==='GET'){
+      const shop=await requireShop(request,repository);
+      return json({intakes:await listCatalogIntakes({repository,shop})});
+    }
+    if(path==='intake'&&method==='POST'){
+      const shop=await requireShop(request,repository);
+      const result=await submitCatalogIntake({repository,shop,data:await readJSON(request),now:options.now});
+      return json(result,result.created?201:200);
     }
     if (path === 'uploads' && method === 'POST') return await upload(request,env,repository,await requireShop(request,repository),options);
     const publicRoute = /^shop\/([a-z0-9-]{3,64})$/.exec(path);

@@ -3,7 +3,7 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const API = '/api/platform';
 const productFields = ['title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category', 'reelUrl'];
 const shopFields = ['name', 'slug', 'instagramHandle', 'whatsappNumber', 'description'];
-const state = { user: null, shop: null, products: [], view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'upload', step: 'source', slugEdited: false, noticeTimer: null };
+const state = { user: null, shop: null, products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'upload', step: 'source', slugEdited: false, noticeTimer: null };
 
 function setText(selector, value) { $(selector).textContent = String(value ?? ''); }
 function show(selector, visible = true) { $(selector).hidden = !visible; }
@@ -56,7 +56,7 @@ function mediaOf(product, kind) {
   return url ? { id: product[`${kind}MediaId`], url } : null;
 }
 function blankEditor() {
-  return { title: '', description: '', price: '', sizes: '', fabric: '', work: '', availability: '', colour: '', category: '', reelUrl: '', photoMediaId: null, videoMediaId: null, photoMedia: null, videoMedia: null, factsConfirmed: false, status: 'draft' };
+  return { title: '', description: '', price: '', sizes: '', fabric: '', work: '', availability: '', colour: '', category: '', reelUrl: '', photoMediaId: null, videoMediaId: null, photoMedia: null, videoMedia: null, factsConfirmed: false, status: 'draft', intakeRequestId: crypto.randomUUID(), intakePayload: null, intake: null };
 }
 function editorValues() {
   const form = $('#product-form');
@@ -82,6 +82,7 @@ function currentDirty() {
 }
 function refreshDirty() { show('#unsaved-indicator', editorDirty()); }
 function canLeave() {
+  if (state.importing) { notice('An import is in progress. Choose “Stop after this draft” before leaving.'); return false; }
   if (state.saving) { notice('Please wait for your changes to finish saving.'); return false; }
   if (state.uploads.size && !window.confirm('A media upload is still in progress. Cancel it and leave this product?')) return false;
   if (currentDirty() && !window.confirm('You have unsaved changes. Leave without saving them?')) return false;
@@ -235,8 +236,9 @@ async function loadProducts() {
   $('#product-grid').setAttribute('aria-busy', 'true');
   show('#collection-empty', false); show('#search-empty', false);
   try {
-    const data = await api('/products');
+    const [data, intakeData] = await Promise.all([api('/products'), api('/intake')]);
     state.products = Array.isArray(data.products) ? data.products : [];
+    state.intakes = new Map((Array.isArray(intakeData.intakes) ? intakeData.intakes : []).map((intake) => [intake.productId, intake]));
     state.productsLoaded = true;
     renderProducts();
   } catch (error) {
@@ -293,6 +295,99 @@ $('#product-search').addEventListener('input', (event) => { state.query = event.
 $('#clear-search').addEventListener('click', () => { state.filter = 'all'; state.query = ''; $('#product-search').value = ''; renderProducts(); });
 $('#retry-products').addEventListener('click', loadProducts);
 
+function onlyKeys(value, allowed, label) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !allowed.includes(key))) throw new Error(`The plan contains an unsupported ${label}.`);
+}
+function validateIntakePlan(plan) {
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+  onlyKeys(plan, ['schema', 'version', 'batchId', 'shopSlug', 'requiresOwnerReview', 'commercialFacts', 'media', 'requests', 'provenance'], 'manifest field');
+  if (plan.schema !== 'rdai.instagram-intake-plan' || plan.version !== 1 || plan.requiresOwnerReview !== true || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,100}$/.test(plan.batchId || '') || !Array.isArray(plan.requests) || !plan.requests.length || plan.requests.length > 100) throw new Error('Choose a version 1 analyzed Instagram intake plan with 1–100 products requiring owner review.');
+  if (Object.hasOwn(plan, 'shopSlug') && plan.shopSlug !== state.shop.slug) throw new Error('This plan targets another shop. Choose a plan for your current shop.');
+  if (Object.hasOwn(plan, 'commercialFacts') && plan.commercialFacts !== 'unconfirmed') throw new Error('Selling details must remain unconfirmed in an intake plan.');
+  if (Object.hasOwn(plan, 'media') && plan.media !== 'source-links-only; upload and review covers separately') throw new Error('The plan must contain source links only.');
+  const requestIds = new Set();
+  for (const request of plan.requests) {
+    onlyKeys(request, ['source', 'draft', 'requestId'], 'request field');
+    if (!uuid.test(request.requestId || '') || requestIds.has(request.requestId.toLowerCase())) throw new Error('Every planned product needs a distinct stable request ID.');
+    requestIds.add(request.requestId.toLowerCase());
+    onlyKeys(request.source, ['kind', 'url', 'unitKey'], 'source field');
+    if (request.source.kind !== 'instagram-reel' || typeof request.source.url !== 'string' || !/^https:\/\/www\.instagram\.com\/(reel|p|tv)\/[A-Za-z0-9_-]{5,64}\/$/.test(request.source.url)) throw new Error('The plan contains an invalid canonical Instagram source.');
+    if (Object.hasOwn(request.source, 'unitKey') && (typeof request.source.unitKey !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(request.source.unitKey))) throw new Error('The plan contains an invalid garment unit identity.');
+    onlyKeys(request.draft, ['title', 'description', 'colour', 'category'], 'draft field');
+    for (const [key, value] of Object.entries(request.draft)) {
+      const max = { title: 160, description: 2000, colour: 100, category: 100 }[key];
+      if (typeof value !== 'string' || value.length > max || /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) throw new Error('The plan contains invalid descriptive text. HTML, layouts and selling facts are not accepted.');
+    }
+  }
+  if (Object.hasOwn(plan, 'provenance')) {
+    if (!Array.isArray(plan.provenance) || plan.provenance.length !== plan.requests.length) throw new Error('The plan source history does not match its products.');
+    const provenanceIds = new Set();
+    for (const row of plan.provenance) {
+      onlyKeys(row, ['requestId', 'itemId', 'sourcePostIds', 'sourceUnitIds', 'requiresOwnerReview', 'coverRequired'], 'source history field');
+      if (!uuid.test(row.requestId || '') || !requestIds.has(row.requestId.toLowerCase()) || provenanceIds.has(row.requestId.toLowerCase()) || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(row.itemId || '') || row.requiresOwnerReview !== true || row.coverRequired !== true) throw new Error('The plan contains invalid source history.');
+      provenanceIds.add(row.requestId.toLowerCase());
+      for (const ids of [row.sourcePostIds, row.sourceUnitIds]) if (!Array.isArray(ids) || ids.length > 100 || ids.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$/.test(id))) throw new Error('The plan contains invalid source identities.');
+    }
+  }
+  // Only this fixed request projection is sent; manifest metadata cannot control rendering or publication.
+  return plan.requests.map((request) => ({ source: { ...request.source }, draft: { ...request.draft }, requestId: request.requestId }));
+}
+function renderImport() {
+  const total = state.importPlan?.length || 0;
+  const finished = total > 0 && state.importIndex === total;
+  $('#intake-plan-file').disabled = state.importing;
+  $('#clear-intake-plan').disabled = state.importing;
+  $('#start-intake-import').disabled = state.importing || !total || finished;
+  setText('#start-intake-import', finished ? 'Import complete' : state.importing ? 'Importing drafts…' : state.importIndex ? 'Resume remaining drafts' : 'Import private drafts');
+  show('#pause-intake-import', state.importing);
+  setText('#import-target-shop', state.shop?.name || '');
+  setText('#import-plan-count', total);
+  $('#intake-import-progress').max = total || 1;
+  $('#intake-import-progress').value = state.importIndex;
+  show('#intake-import-progress', total > 0);
+  setText('#import-plan-progress', total ? `${state.importIndex} of ${total} processed · ${state.importCreated} created · ${state.importReused} existing products kept` : 'No requests have been sent.');
+  if (finished) setText('#import-plan-progress', `Complete: ${state.importCreated} private drafts created · ${state.importReused} existing products kept. Review each draft before publishing.`);
+}
+$('#intake-plan-file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file || state.importing) return;
+  const readId = ++state.importFileRead;
+  state.importPlan = null; state.importIndex = 0; state.importCreated = 0; state.importReused = 0;
+  show('#intake-import-panel'); formError('#intake-import-error'); renderImport();
+  try {
+    if (!file.size || file.size > 1024 * 1024) throw new Error('Choose an analyzed intake plan no larger than 1 MB.');
+    const raw = await file.text();
+    if (readId !== state.importFileRead) return;
+    let plan;
+    try { plan = JSON.parse(raw); } catch { throw new Error('This file is not a valid JSON intake plan.'); }
+    const requests = validateIntakePlan(plan);
+    state.importPlan = requests;
+    setText('#import-plan-name', file.name);
+    renderImport();
+  } catch (error) { if (readId === state.importFileRead) { formError('#intake-import-error', error.message); setText('#import-plan-name', 'Plan not accepted'); renderImport(); } }
+});
+$('#clear-intake-plan').addEventListener('click', () => $('#intake-plan-file').click());
+$('#pause-intake-import').addEventListener('click', () => { state.importStop = true; setText('#import-plan-progress', 'Stopping after the current draft is recorded…'); });
+$('#start-intake-import').addEventListener('click', async () => {
+  if (!state.importPlan || state.importing || state.importIndex >= state.importPlan.length) return;
+  state.importing = true; state.importStop = false;
+  formError('#intake-import-error'); renderImport();
+  try {
+    while (state.importIndex < state.importPlan.length && !state.importStop) {
+      const request = state.importPlan[state.importIndex];
+      const result = await api('/intake', { method: 'POST', body: JSON.stringify(request) });
+      if (!result.product?.id || !result.intake || typeof result.created !== 'boolean') throw new Error('The backend did not confirm this draft. Retry to recover the same request safely.');
+      state.intakes.set(result.product.id, result.intake);
+      rememberProduct(result.product);
+      if (result.created) state.importCreated += 1; else state.importReused += 1;
+      state.importIndex += 1;
+      renderImport();
+    }
+  } catch (error) { formError('#intake-import-error', error.message); }
+  finally { state.importing = false; renderImport(); }
+});
+
 function openEditor(product, force = false) {
   if (!force && !canLeave()) return;
   const editor = { ...blankEditor(), ...product };
@@ -311,6 +406,7 @@ function openEditor(product, force = false) {
   $('#facts-confirmed').checked = Boolean(editor.factsConfirmed);
   ['#product-error', '#source-error', '#cover-upload-error', '#video-upload-error'].forEach((selector) => formError(selector));
   $('#reload-product')?.remove();
+  $('#review-existing-intake')?.remove();
   setText('#save-state', ''); setText('#cover-frame-note', '');
   $('#video-file').value = ''; $('#cover-file').value = '';
   setText('#editor-eyebrow', editor.id ? editor.status === 'published' ? 'EDIT PRODUCT · LIVE IN YOUR SHOP' : editor.status === 'archived' ? 'EDIT PRODUCT · ARCHIVED' : 'EDIT PRODUCT · PRIVATE DRAFT' : 'NEW PRODUCT · PRIVATE DRAFT');
@@ -324,6 +420,7 @@ function openEditor(product, force = false) {
   setText('#availability-action', editor.availability === 'sold-out' ? 'Mark as in stock' : 'Mark as sold out');
   selectSourceMode(state.sourceMode);
   renderMedia();
+  renderProvenance();
   markEditorBaseline();
   state.view = '';
   navigate('editor', { force: true });
@@ -347,6 +444,18 @@ function updateReelLink() {
   const url = reelUrl($('#reel-url').value);
   show('#reel-source-link', Boolean(url));
   if (url) $('#reel-source-link').href = url; else $('#reel-source-link').removeAttribute('href');
+}
+function renderProvenance() {
+  const intake = state.editor?.intake || state.intakes.get(state.editor?.id);
+  const pendingSource = state.editor?.intakePayload?.source?.url;
+  const url = reelUrl(intake?.sourceUrl || pendingSource || '');
+  show('#source-provenance', Boolean(url));
+  if (url) {
+    setText('#source-provenance-description', intake ? 'Instagram source recorded by the backend. Review the saved draft and confirm your product details before publishing.' : 'This Reel intake has started. Retry with this source to recover the same backend draft.');
+    $('#source-provenance-link').href = url;
+    $('#source-provenance-link').textContent = 'View original Instagram source ↗';
+  }
+  $('#reel-url').readOnly = Boolean(url);
 }
 function renderMedia() {
   const editor = state.editor;
@@ -514,6 +623,20 @@ function addConflictReload() {
   });
   $('#product-error').after(button);
 }
+function rememberProduct(product) {
+  const index = state.products.findIndex((entry) => entry.id === product.id);
+  if (index === -1) state.products.unshift(product); else state.products[index] = product;
+  state.productsLoaded = true;
+  renderProducts();
+}
+function offerExistingIntake(product) {
+  setText('#save-state', 'This Instagram source already has a saved product. Review it before making changes. Your new form has not overwritten it.');
+  $('#review-existing-intake')?.remove();
+  const button = document.createElement('button');
+  button.id = 'review-existing-intake'; button.type = 'button'; button.className = 'button secondary'; button.textContent = 'Review existing product →';
+  button.addEventListener('click', () => openEditor(product, true));
+  $('#save-state').after(button);
+}
 async function saveProduct(status, overrides = {}) {
   if (!state.editor || state.saving || state.uploads.size) return;
   formError('#product-error');
@@ -524,17 +647,36 @@ async function saveProduct(status, overrides = {}) {
     const problem = publicationError(value);
     if (problem) { formError('#product-error', problem); return; }
   }
-  if (state.editor.id) value.version = state.editor.version;
   const editor = state.editor;
   try {
     state.saving = true; updateBusy(); setText('#save-state', status === 'published' ? 'Saving your published product…' : 'Saving…');
+    if (!editor.id && value.reelUrl) {
+      if (!editor.intakePayload) {
+        const draft = {};
+        ['title', 'description', 'colour', 'category'].forEach((key) => { if (value[key]) draft[key] = value[key]; });
+        editor.intakePayload = { source: { kind: 'instagram-reel', url: value.reelUrl }, draft, requestId: editor.intakeRequestId };
+      }
+      renderProvenance();
+      setText('#save-state', 'Recording the Instagram source as a private backend draft…');
+      const intakeResult = await api('/intake', { method: 'POST', body: JSON.stringify(editor.intakePayload) });
+      const intakeProduct = intakeResult.product;
+      if (!intakeProduct?.id || !Number.isInteger(intakeProduct.version) || !intakeResult.intake) throw new Error('The backend did not return a saved intake draft. Retry this intake to recover its saved state.');
+      state.intakes.set(intakeProduct.id, intakeResult.intake);
+      rememberProduct(intakeProduct);
+      if (intakeResult.created !== true) { offerExistingIntake(intakeProduct); return; }
+      // Retain this identity before PATCH: retrying a failed edit must never repeat intake or create another row.
+      editor.id = intakeProduct.id;
+      editor.version = intakeProduct.version;
+      editor.status = intakeProduct.status;
+      editor.intake = intakeResult.intake;
+      renderProvenance();
+      setText('#save-state', 'Private backend draft recorded. Saving your reviewed product details…');
+    }
+    if (editor.id) value.version = editor.version;
     const result = await api(editor.id ? `/products/${encodeURIComponent(editor.id)}` : '/products', { method: editor.id ? 'PATCH' : 'POST', body: JSON.stringify(value) });
     const product = result.product || result;
     if (!product.id) throw new Error('The server did not return a saved product. Please reload your collection before trying again.');
-    const index = state.products.findIndex((entry) => entry.id === product.id);
-    if (index === -1) state.products.unshift(product); else state.products[index] = product;
-    state.productsLoaded = true;
-    renderProducts();
+    rememberProduct(product);
     openEditor(product, true);
     setStep('details');
     const message = status === 'published' ? 'Published. This product is visible in your shop.' : status === 'archived' ? 'Archived. This product is hidden from your shop.' : 'Private draft saved.';
@@ -542,7 +684,7 @@ async function saveProduct(status, overrides = {}) {
     notice(message);
   } catch (error) {
     formError('#product-error', error.message);
-    setText('#save-state', 'Your changes haven’t been saved. Your edits are still here.');
+    setText('#save-state', editor.intake && editor.id ? 'The private backend draft is recorded. Your edited details haven’t been saved yet; retry to update this same draft.' : 'Your changes haven’t been saved. Your edits are still here.');
     if (error.status === 409) addConflictReload();
   } finally { state.saving = false; updateBusy(); }
 }
@@ -559,6 +701,6 @@ $('#editor-back').addEventListener('click', () => navigate('collection'));
 $('#configure-whatsapp').addEventListener('click', () => navigate('shop'));
 $('#retry-session').addEventListener('click', start);
 window.addEventListener('beforeunload', (event) => {
-  if (currentDirty() || state.uploads.size || state.saving) { event.preventDefault(); event.returnValue = ''; }
+  if (currentDirty() || state.uploads.size || state.saving || state.importing) { event.preventDefault(); event.returnValue = ''; }
 });
 start();

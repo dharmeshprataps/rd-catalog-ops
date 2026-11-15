@@ -89,7 +89,7 @@ async function expireJobs(env, now) {
   // An uncertain generation never returns to queued; a fresh explicit request is required.
   await run(env, "UPDATE tryon_jobs SET status = 'failed', error = 'The Mac worker was interrupted. This request will not regenerate automatically.', updated_at = ? WHERE status = 'running' AND updated_at < ?", now, now-20*60*1000);
 }
-async function config(env, slug, now) {
+export async function getTryonCapability(env, slug, now=Date.now()) {
   if (!allowed(env, slug)) return {available:false,reason:'Try-on is not enabled for this shop yet. Contact the studio.',requiresSignIn:true,maxPhotoBytes:PHOTO_LIMIT};
   if (!env.TRYON_BRIDGE_SECRET) return {available:false,reason:'The Mac worker is not configured.',requiresSignIn:true,maxPhotoBytes:PHOTO_LIMIT};
   const bridge = await first(env, "SELECT * FROM bridge_state WHERE id = 'mac'");
@@ -102,7 +102,7 @@ export async function handleTryonRequest(request, env, {now = Date.now} = {}) {
     if (!env.DB || !env.BUCKET) throw fail('The platform storage is not ready.',503);
     const url = new URL(request.url), segments = url.pathname.split('/').filter(Boolean).slice(3);
     const time = now();
-    if (request.method === 'GET' && segments[0] === 'config') return json(await config(env,url.searchParams.get('shop'),time));
+    if (request.method === 'GET' && segments[0] === 'config') return json(await getTryonCapability(env,url.searchParams.get('shop'),time));
     if (segments[0] === 'bridge') {
       await bridgeAuth(request,env);
       if (request.method !== 'POST') throw fail('Method not allowed.',405);
@@ -191,7 +191,7 @@ export async function handleTryonRequest(request, env, {now = Date.now} = {}) {
         if (existing.input_hash!==inputHash) throw fail('This request ID has different inputs.',409);
         return json({...publicJob(existing),token},202);
       }
-      const capability=await config(env,shop.slug,time);
+      const capability=await getTryonCapability(env,shop.slug,time);
       if (!capability.available) throw fail(capability.reason,503);
       const id=crypto.randomUUID(), inputKey=`private-tryon/${id}/input`;
       const snapshot=JSON.stringify({id:product.id,title:product.title,description:product.description,colour:product.colour,category:product.category,work:product.work,fabric:product.fabric});

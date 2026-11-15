@@ -1,6 +1,39 @@
-# rd.ai.studio — Instagram catalogue pipeline
+# rd.ai.studio — catalogue backend and fixed storefronts
 
-Turn up to 100 posts from an Instagram profile into product groups, a browseable catalogue, original playable Reels and a shopper photo try-on.
+One canonical catalogue backend, with a fixed mobile-first seller workspace and shopper storefront. Instagram is an optional intake source, not a website generator.
+
+## Server-first architecture
+
+    Seller edits / video uploads / Instagram intake
+                         ↓
+    Canonical catalogue commands → database + media
+                         ↓
+    Read-only storefront BFF v1 → fixed mobile storefront
+
+The backend owns shops, products, media, provenance, ownership, publication and try-on jobs. Manual entry, video uploads and Instagram intake all use the same product commands and validation rules. New shops are records, not new generated codebases or deployments. Product edits appear on the next data fetch without rebuilding the website.
+
+The **BFF is a backend-for-frontend adapter**, not a layout generator. Its response contains shop/product data and a small fixed capability contract. It cannot send HTML, CSS, components, arbitrary sections, executable code or navigation definitions. The client rejects unknown fields, unsupported schema versions, mismatched shop identities, unsafe media and oversized payloads before rendering. Layout changes require an intentional frontend code release.
+
+- `GET /api/storefront/v1/shops/SHOP-SLUG`: published data for the fixed storefront.
+- `GET /api/storefront/v1/demo`: optional read-only demonstration using the same contract.
+- `/api/platform/*`: authenticated seller commands; never a layout or storefront data source.
+- `POST /api/platform/intake`: record an Instagram source and create a private canonical draft. It does not fetch, analyse, upload media or publish.
+
+The MVP runs these independent modules in one Worker, backed by D1/R2; this is a logical service boundary, not a claim that multiple infrastructure services are already deployed. The repository and command interfaces allow the catalogue backend to move later without redesigning the storefront contract. The previous unversioned shop endpoint remains compatibility-only; the storefront no longer fetches it or falls back to static `catalogue.json`.
+
+### Instagram creates backend drafts first
+
+Reel entry in the seller workspace records the source through the intake API, then edits the returned canonical product. Publication still requires a separate explicit seller action with confirmed facts. Canonical source IDs and request receipts prevent retries from creating duplicates or overwriting seller edits; distinct garment units in the same Reel remain separate products.
+
+For an already completed analyzed batch:
+
+    npm run plan:instagram -- --batch BATCH_ID --out workspace/instagram-intake-plan.json --shop SHOP-SLUG
+
+This creates a private, versioned plan containing only allowed backend draft requests—not HTML, frontend files or confirmed commercial facts. In the seller workspace, import the plan into the intended shop and explicitly create the private drafts; reviewed covers and selling details are added separately. Replays reuse existing backend records. Incomplete/raw analyses are rejected rather than presented as finished products. This plan step makes no network or image-generation calls.
+
+`npm run build` builds the shared server/BFF/frontend application. It does not require an Instagram batch or build a separate website per seller. Reviewed sample media is optional and used only by the explicitly marked backend demo. `build:legacy` and static-export utilities are retained only for older offline review artifacts, not the production architecture.
+
+The seller release is prepared locally; public rollout remains subject to the pending approval to expand the existing read-only public site.
 
 ## Mobile seller platform
 

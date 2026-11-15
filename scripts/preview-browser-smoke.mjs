@@ -15,6 +15,7 @@ await mkdir(proofDirectory, { recursive: true });
 const browser = await chromium.launch({ executablePath, headless: true });
 const results = [];
 const violations = [];
+let demoReadModel;
 try {
   for (const size of [{ name: 'desktop', width: 1440, height: 1100 }, { name: 'mobile', width: 390, height: 844 }]) {
     const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, reducedMotion: 'reduce', isMobile: size.name === 'mobile', hasTouch: size.name === 'mobile' });
@@ -43,12 +44,15 @@ try {
       requests.push({ method: request.method(), url: request.url(), resourceType: request.resourceType() });
       if (!['GET', 'HEAD'].includes(request.method())) violations.push(`${size.name}: mutation ${request.method()} ${request.url()}`);
       const url = new URL(request.url());
-      if (url.origin !== new URL(baseURL).origin || /\/api(?:\/|$)/.test(url.pathname)) violations.push(`${size.name}: unexpected endpoint ${request.url()}`);
+      if (url.origin !== new URL(baseURL).origin || (/\/api(?:\/|$)/.test(url.pathname) && url.pathname !== '/api/storefront/v1/demo') || /\/catalogue\.json$/.test(url.pathname)) violations.push(`${size.name}: unexpected endpoint ${request.url()}`);
     });
     page.on('response', response => { if (response.status() >= 400) badResponses.push({ status: response.status(), url: response.url() }); });
     await page.goto(baseURL, { waitUntil: 'networkidle' });
     await page.waitForFunction(() => document.querySelector('#shop-grid')?.getAttribute('aria-busy') === 'false');
-    const catalogue = await page.evaluate(async () => (await fetch('./catalogue.json')).json());
+    const catalogue = await page.evaluate(async () => (await fetch('/api/storefront/v1/demo')).json());
+    assert.equal(catalogue.schemaVersion, 1, 'Expected the versioned storefront read model');
+    assert.equal(catalogue.mode, 'demo', 'The root URL must stay in demo mode');
+    demoReadModel = catalogue;
     const products = catalogue.products;
     assert.equal(products.length, 7, 'Expected seven exported products');
     assert.equal(await page.locator('.product-card').count(), 7, `${size.name}: seven product cards`);
@@ -182,13 +186,58 @@ try {
     console.log(JSON.stringify({ completed: size.name, reelReferences, screenshot }));
     await context.close();
   }
+  const contractCases = [
+    ['unknown version', data => { data.schemaVersion = 2; }],
+    ['server switched URL mode', data => { data.mode = 'shop'; }],
+    ['server layout blocks', data => { data.blocks = [{ html: '<h1>Server layout</h1>' }]; }],
+    ['server shop styles', data => { data.shop.css = 'body{display:none}'; }],
+    ['invalid product type', data => { data.products[0].title = { html: '<h1>Bad</h1>' }; }],
+    ['unsafe media', data => { data.products[0].photos = [{ filename: '../private.jpg' }]; }],
+    ['demo generation capability', data => { data.capabilities.tryOn.available = true; }],
+  ];
+  for (const [name, change] of contractCases) {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const errors = [];
+    const requests = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => requests.push(request.url()));
+    const malformed = structuredClone(demoReadModel);
+    malformed.shop.name = 'UNVALIDATED SHOP NAME';
+    change(malformed);
+    await page.route('**/api/storefront/v1/demo', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(malformed) }));
+    await page.goto(baseURL, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => document.querySelector('#shop-grid')?.getAttribute('aria-busy') === 'false');
+    assert.equal(await page.locator('#load-error').isVisible(), true, `${name}: fail closed`);
+    assert.equal(await page.locator('.product-card').count(), 0, `${name}: no partial rendering`);
+    assert.equal(await page.locator('input[type="file"]').count(), 0, `${name}: no generation controls`);
+    assert.equal(await page.locator('body').textContent().then(value => value.includes('UNVALIDATED SHOP NAME')), false, `${name}: validate before rendering server data`);
+    assert.equal(requests.some(value => /\/catalogue\.json(?:\?|$)|\/api\/platform\/(?:shop|tryon\/config)/.test(value)), false, `${name}: no legacy fallback`);
+    assert.deepEqual(errors, [], `${name}: no uncaught errors`);
+    await context.close();
+  }
+  {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const literal = structuredClone(demoReadModel);
+    const title = '<img src="https://invalid.example/payload" onerror="alert(1)">';
+    literal.products[0].title = title;
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    await page.route('**/api/storefront/v1/demo', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(literal) }));
+    await page.goto(baseURL, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => document.querySelector('#shop-grid')?.getAttribute('aria-busy') === 'false');
+    assert.equal(await page.locator('.product-card h3').first().textContent(), title, 'Product text is literal, never HTML');
+    assert.equal(requests.some(value => value.includes('invalid.example')), false, 'Text cannot introduce resource requests');
+    await context.close();
+  }
   assert.deepEqual(violations, [], 'The public preview made unexpected network requests');
   for (const result of results) {
     assert.deepEqual(result.pageErrors, [], `${result.viewport}: JavaScript errors`);
     assert.deepEqual(result.consoleErrors, [], `${result.viewport}: console errors`);
     assert.deepEqual(result.badResponses, [], `${result.viewport}: failed resource responses`);
   }
-  console.log(JSON.stringify({ passed: true, results }, null, 2));
+  console.log(JSON.stringify({ passed: true, results, schemaGuards: contractCases.map(([name]) => name), literalTextRendering: true }, null, 2));
 } finally {
   await browser.close();
 }

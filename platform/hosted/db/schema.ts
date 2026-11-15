@@ -37,3 +37,13 @@ export const tryonJobs = sqliteTable('tryon_jobs', {
 export const tryonObjects = sqliteTable('tryon_objects', {
   objectKey: text('object_key').primaryKey(), jobId: text('job_id').notNull(), createdAt: integer('created_at').notNull(),
 }, table => [index('tryon_objects_job_idx').on(table.jobId)]);
+export const catalogSources = sqliteTable('catalog_sources', {
+  id: text('id').primaryKey(), shopId: text('shop_id').notNull().references(() => shops.id),
+  sourceKind: text('source_kind').notNull(), sourceKey: text('source_key').notNull(), sourceUrl: text('source_url').notNull(),
+  productId: text('product_id').notNull().references(() => products.id), requestId: text('request_id').notNull(),
+  payloadHash: text('payload_hash').notNull(), createdAt: text('created_at').notNull(),
+}, table => [uniqueIndex('catalog_source_identity_idx').on(table.shopId,table.sourceKind,table.sourceKey),uniqueIndex('catalog_source_request_idx').on(table.shopId,table.requestId),index('catalog_sources_shop_idx').on(table.shopId,table.createdAt)]);
+export const catalogIntakeRequests = sqliteTable('catalog_intake_requests', {
+  shopId: text('shop_id').notNull().references(() => shops.id), requestId: text('request_id').notNull(),
+  payloadHash: text('payload_hash').notNull(), sourceId: text('source_id').notNull().references(() => catalogSources.id), createdAt: text('created_at').notNull(),
+}, table => [primaryKey({columns:[table.shopId,table.requestId]})]);
