@@ -9,30 +9,30 @@
     <meta name="robots" content="noindex, nofollow">
     <link rel="icon" href="data:,">
     <title>rd.ai studio — The collection preview</title>
-    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
     <a class="skip-link" href="#collection">Skip to the collection</a>
     <div id="page-content">
       <header class="site-header page-width">
         <a class="brand" href="./" aria-label="rd.ai studio catalogue home">rd<span>.</span>ai <small>STUDIO</small></a>
-        <div class="header-meta"><span id="seller-handle" class="seller-handle">THE COLLECTION</span><span class="preview-label">READ-ONLY PREVIEW</span></div>
+        <div class="header-meta"><span id="seller-handle" class="seller-handle">THE COLLECTION</span><span id="preview-label" class="preview-label">READ-ONLY PREVIEW</span><a class="seller-signin" href="/seller">Seller sign in</a></div>
       </header>
       <main class="page-width">
         <section class="hero" aria-labelledby="hero-title">
           <div class="hero-copy">
-            <p class="eyebrow">A CLOSER LOOK AT THE COLLECTION</p>
+            <p id="hero-eyebrow" class="eyebrow">A CLOSER LOOK AT THE COLLECTION</p>
             <h1 id="hero-title">Discover a look.<br><em>Watch it move.</em></h1>
-            <p class="hero-description">Explore original photos, watch the reels, and discover the details of each outfit.</p>
+            <p id="hero-description" class="hero-description">Explore original photos, watch the reels, and discover the details of each outfit.</p>
             <div class="hero-meta"><span id="hero-product-count">Sample collection</span><span>Original seller imagery</span></div>
             <a class="button button-primary hero-link" href="#collection">Explore the edit <span aria-hidden="true">↓</span></a>
           </div>
-          <div class="hero-image-wrap"><img id="hero-image" alt="" hidden><span class="hero-image-label">THE SAMPLE EDIT</span></div>
+          <div class="hero-image-wrap"><img id="hero-image" alt="" hidden><span id="hero-image-label" class="hero-image-label">THE SAMPLE EDIT</span></div>
         </section>
         <aside class="preview-notice" aria-labelledby="preview-note-heading">
           <p id="preview-note-heading" class="notice-heading">A sample, read-only catalogue</p>
           <p id="catalogue-notice">Prices, availability and garment details need confirmation from the seller. AI observations may be incomplete or inaccurate.</p>
-          <p>Image generation and photo uploads are not connected in this shared preview. This is an independent demonstration, with no official affiliation claimed.</p>
+          <p id="preview-extra">Image generation and photo uploads are not connected in this shared preview. This is an independent demonstration, with no official affiliation claimed.</p>
         </aside>
         <section id="collection" class="collection" aria-labelledby="collection-heading">
           <div class="collection-toolbar">
@@ -49,15 +49,17 @@
           <div id="load-error" class="empty-state" role="alert" hidden><h3>The collection could not load</h3><p>Please refresh the page to try again.</p></div>
         </section>
       </main>
-      <footer class="site-footer page-width"><a class="brand" href="./" aria-label="rd.ai studio catalogue home">rd<span>.</span>ai <small>STUDIO</small></a><p>Original imagery. A closer look.</p><span>Read-only sample preview</span></footer>
+      <footer class="site-footer page-width"><a class="brand" href="/" aria-label="rd.ai studio catalogue home">rd<span>.</span>ai <small>STUDIO</small></a><p id="footer-description">Original imagery. A closer look.</p><span id="footer-label">Read-only sample preview</span></footer>
+      <div id="store-contact" class="store-contact" hidden></div>
     </div>
     <div id="product-modal" class="modal-overlay" hidden>
       <section id="product-dialog" class="product-dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-disclaimer" tabindex="-1">
         <div class="dialog-header"><div><p id="dialog-category" class="eyebrow">THE COLLECTION</p><h2 id="dialog-title"></h2><p id="dialog-price" class="dialog-price"></p></div><button id="dialog-close" class="dialog-close" type="button" aria-label="Close product details"><span aria-hidden="true">×</span></button></div>
         <div id="dialog-content" class="dialog-content"></div>
         <p id="dialog-disclaimer" class="dialog-disclaimer">AI observations describe what appears in the source imagery. Confirm the price, fabric, colour, fit, included pieces and availability with the seller.</p>
+        <div id="product-contact" class="product-contact" hidden></div>
       </section>
     </div>
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

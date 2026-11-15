@@ -10,6 +10,17 @@ let products = [];
 let returnFocus = null;
 let previousOverflow = '';
 let activeVideoCleanup = null;
+let activeTryonCleanup = null;
+let seller = {};
+let tryonConfig = { available: false, reason: 'The try-on service is not available right now.' };
+const shopMatch = location.pathname.match(/^\/s\/([a-z0-9][a-z0-9-]{0,79})\/?$/i);
+const shopSlug = shopMatch ? shopMatch[1] : '';
+const isStore = Boolean(shopSlug);
+const tryonJobs = new Map();
+const tryonPending = new Set();
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const APPROVED_MEDIA = new RegExp(`^/api/platform/media/${UUID}$`, 'i');
+const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const MAX_REEL_BYTES = 25 * 1024 * 1024;
 const REEL_DOWNLOAD_TIMEOUT_MS = 45_000;
 
@@ -32,12 +43,26 @@ function mediaPath(filename) {
   return `./media/${encodeURIComponent(filename)}`;
 }
 
+function platformMedia(value) {
+  // Only published, same-origin media IDs are accepted from a shop snapshot.
+  if (typeof value !== 'string' || !APPROVED_MEDIA.test(value)) return '';
+  return value;
+}
+
+function photoSource(photo) {
+  return isStore ? platformMedia(photo?.url) : mediaPath(photo?.filename);
+}
+
+function reelSource(reel) {
+  return isStore ? platformMedia(reel?.mediaUrl) : mediaPath(reel?.filename);
+}
+
 function photosFor(product) {
-  return (Array.isArray(product.photos) ? product.photos : []).filter(photo => mediaPath(photo?.filename));
+  return (Array.isArray(product.photos) ? product.photos : []).filter(photo => photoSource(photo));
 }
 
 function reelsFor(product) {
-  return (Array.isArray(product.reels) ? product.reels : []).filter(reel => mediaPath(reel?.filename) || sourceUrl(reel?.url));
+  return (Array.isArray(product.reels) ? product.reels : []).filter(reel => reelSource(reel) || sourceUrl(reel?.url));
 }
 
 function sourceUrl(value) {
@@ -52,6 +77,24 @@ function priceFor(product) {
   return price ? `${price} · confirm with seller` : 'Price on enquiry';
 }
 
+function whatsappLink(product) {
+  const raw = text(seller.whatsappNumber);
+  if (!/^\+?[1-9][0-9]{7,14}$/.test(raw)) return '';
+  const title = product ? text(product.title) || 'this product' : `${text(seller.name) || 'your store'} collection`;
+  const url = `${location.origin}/s/${encodeURIComponent(shopSlug)}${product ? `#${encodeURIComponent(text(product.id))}` : ''}`;
+  return `https://wa.me/${raw.replace(/^\+/, '')}?text=${encodeURIComponent(`Hi, I am interested in ${title} ${url}`)}`;
+}
+
+function contactContent(product) {
+  const link = whatsappLink(product);
+  if (!link) return node('p', 'contact-unavailable', 'WhatsApp is not configured for this store.');
+  const anchor = node('a', 'button button-whatsapp', product ? 'Enquire on WhatsApp ↗' : 'Chat with the store on WhatsApp ↗');
+  anchor.href = link;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  return anchor;
+}
+
 function card(product, index) {
   const photos = photosFor(product);
   const reels = reelsFor(product);
@@ -63,7 +106,7 @@ function card(product, index) {
   cover.setAttribute('aria-label', `Explore ${text(product.title) || 'this look'}${reels.length ? `, ${reels.length} ${reels.length === 1 ? 'reel' : 'reels'}` : ''}`);
   if (photos.length) {
     const image = node('img');
-    image.src = mediaPath(photos[0].filename);
+    image.src = photoSource(photos[0]);
     image.alt = text(product.title) || 'Outfit from the sample collection';
     image.loading = index < 2 ? 'eager' : 'lazy';
     image.decoding = 'async';
@@ -76,7 +119,7 @@ function card(product, index) {
   const body = node('div', 'product-body');
   body.append(node('p', 'eyebrow', [text(design.colour), text(design.category)].filter(Boolean).join(' / ') || 'THE COLLECTION'));
   body.append(node('h3', '', text(product.title) || 'Untitled look'));
-  const description = [text(design.silhouette), text(design.embroidery)].filter(Boolean).join('. ');
+  const description = isStore ? text(product.description) : [text(design.silhouette), text(design.embroidery)].filter(Boolean).join('. ');
   if (description) body.append(node('p', 'product-note', description));
   const foot = node('div', 'product-foot');
   foot.append(node('span', 'price', priceFor(product)));
@@ -95,7 +138,7 @@ function renderProducts() {
   const query = search.value.trim().toLocaleLowerCase();
   const selectedColour = colourFilter.value;
   const filtered = products.filter(product => {
-    const searchable = [product.title, ...Object.values(product.design || {})].map(text).join(' ').toLocaleLowerCase();
+    const searchable = [product.title, ...(isStore ? [product.description, product.fabric, product.work, product.sizes, product.availability] : []), ...Object.values(product.design || {})].map(text).join(' ').toLocaleLowerCase();
     return (!query || searchable.includes(query)) && (!selectedColour || text(product.design?.colour) === selectedColour) && (!videoFilter.checked || reelsFor(product).length > 0);
   });
   grid.replaceChildren(...filtered.map(product => card(product, products.indexOf(product))));
@@ -105,7 +148,8 @@ function renderProducts() {
 
 async function reelBlob(source, signal) {
   const url = new URL(source, location.href);
-  if (url.origin !== location.origin || !/\.mp4$/i.test(url.pathname)) throw new Error('Invalid reel source');
+  const approvedSource = isStore ? platformMedia(source) : /^\.\/media\/[^/?#]+\.mp4$/i.test(source);
+  if (url.origin !== location.origin || url.search || url.hash || !approvedSource) throw new Error('Invalid reel source');
   const response = await fetch(url, { method: 'GET', mode: 'same-origin', credentials: 'omit', signal });
   if (!response.ok) throw new Error('Reel unavailable');
   const declaredSize = Number(response.headers.get('content-length'));
@@ -203,7 +247,7 @@ function reelSection(product, reels) {
   }
   function selectReel(index) {
     releaseSource();
-    const localSource = mediaPath(reels[index].filename);
+    const localSource = reelSource(reels[index]);
     selectedSource = localSource;
     frame.hidden = !localSource;
     play.hidden = !localSource;
@@ -323,7 +367,7 @@ function photoSection(product, photos) {
     return section;
   }
   const image = node('img', 'source-photo');
-  image.src = mediaPath(photos[0].filename);
+  image.src = photoSource(photos[0]);
   image.alt = `${text(product.title)} — source photo 1 of ${photos.length}`;
   image.decoding = 'async';
   const thumbnails = node('div', 'photo-thumbnails');
@@ -337,12 +381,12 @@ function photoSection(product, photos) {
     button.setAttribute('aria-label', `Show source photo ${index + 1} of ${photos.length}`);
     button.setAttribute('aria-pressed', String(index === 0));
     const thumb = node('img');
-    thumb.src = mediaPath(photo.filename);
+    thumb.src = photoSource(photo);
     thumb.alt = '';
     thumb.loading = 'lazy';
     button.append(thumb);
     button.addEventListener('click', () => {
-      image.src = mediaPath(photo.filename);
+      image.src = photoSource(photo);
       image.alt = `${text(product.title)} — source photo ${index + 1} of ${photos.length}`;
       count.textContent = `Photo ${index + 1} of ${photos.length}`;
       buttons.forEach((item, buttonIndex) => item.setAttribute('aria-pressed', String(buttonIndex === index)));
@@ -356,12 +400,22 @@ function photoSection(product, photos) {
 
 function observations(product) {
   const section = node('section', 'observations');
-  const heading = node('h3', 'section-title', 'A closer look');
+  const heading = node('h3', 'section-title', isStore ? 'Product details' : 'A closer look');
   heading.id = 'observations-heading';
   section.setAttribute('aria-labelledby', heading.id);
-  section.append(heading, node('p', 'section-intro', 'AI observations from the imagery, for exploration. Garment details need seller confirmation.'));
+  section.append(heading, node('p', 'section-intro', isStore ? 'Published by the store. Ask the seller to confirm fit, included pieces and current availability.' : 'AI observations from the imagery, for exploration. Garment details need seller confirmation.'));
   const design = product.design || {};
   const facts = node('dl', 'detail-facts');
+  if (isStore) {
+    const fields = [['Description', product.description], ['Sizes', product.sizes], ['Fabric', product.fabric], ['Work / detail', product.work], ['Availability', product.availability], ['Colour', design.colour || product.colour], ['Category', design.category || product.category]];
+    fields.forEach(([label, item]) => {
+      const fact = node('div', 'detail-fact');
+      fact.append(node('dt', '', label), node('dd', '', text(item) || 'Ask the seller'));
+      facts.append(fact);
+    });
+    section.append(facts);
+    return section;
+  }
   const fields = [['Category', 'category'], ['Colour', 'colour'], ['Silhouette', 'silhouette'], ['Neckline', 'neckline'], ['Sleeves', 'sleeves'], ['Embroidery & surface', 'embroidery'], ['Motif placement', 'motifPlacement'], ['Border & hem', 'hem'], ['Drapes / dupattas', 'dupattas']];
   fields.forEach(([label, key]) => {
     const value = text(design[key]);
@@ -384,7 +438,373 @@ function observations(product) {
   return section;
 }
 
+function requestId() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  return [...bytes].map((value, index) => `${[4, 6, 8, 10].includes(index) ? '-' : ''}${value.toString(16).padStart(2, '0')}`).join('');
+}
+
+async function apiJson(url, options = {}) {
+  const response = await fetch(url, { credentials: 'same-origin', mode: 'same-origin', ...options });
+  if (response.ok && response.status === 204) return {};
+  let data;
+  try { data = await response.json(); } catch { throw new Error('The service returned an unreadable response. Please try again.'); }
+  if (!response.ok) {
+    const error = new Error(text(data.error?.message || data.error || data.message) || 'The request could not be completed. Please try again.');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+async function validPhoto(file) {
+  const type = file.type.toLowerCase();
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) return false;
+  const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  return (type === 'image/jpeg' && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255)
+    || (type === 'image/png' && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value))
+    || (type === 'image/webp' && String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP');
+}
+
+function fileDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('This photo could not be read. Choose it again.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function tryonSection(product) {
+  const section = node('section', 'tryon-section');
+  const heading = node('h3', 'section-title', 'Try this on');
+  heading.id = 'tryon-heading';
+  section.setAttribute('aria-labelledby', heading.id);
+  section.append(heading, node('p', 'section-intro', 'Create an AI preview with your photo. It can change garment details and does not guarantee fit.'));
+  const sourceAvailable = photosFor(product).length > 0;
+  const serviceAvailable = tryonConfig.available === true && sourceAvailable;
+  const unavailable = !sourceAvailable ? 'A published product photo is needed for try-on.' : text(tryonConfig.reason) || 'The connected Mac is not available for try-on right now.';
+  const availability = node('p', 'tryon-availability', serviceAvailable ? 'Runs through the connected Mac using ChatGPT. The Mac must remain online. Requests can queue; a preview usually takes a few minutes and may take longer than 5 minutes.' : unavailable);
+  section.append(availability);
+  const form = node('div', 'tryon-form');
+  const fileLabel = node('label', 'photo-picker');
+  fileLabel.append(node('span', '', 'Choose your photo'));
+  const fileInput = node('input');
+  fileInput.type = 'file';
+  fileInput.accept = 'image/jpeg,image/png,image/webp';
+  fileInput.disabled = !serviceAvailable;
+  fileLabel.append(fileInput);
+  const maxBytes = Math.min(MAX_PHOTO_BYTES, Number(tryonConfig.maxPhotoBytes) || MAX_PHOTO_BYTES);
+  const help = node('p', 'tryon-help', `JPG, PNG or WebP · up to ${Math.round(maxBytes / 1024 / 1024)} MiB. Use a clear, front-facing photo of yourself.`);
+  const preview = node('img', 'tryon-photo-preview');
+  preview.alt = 'Your selected photo, before upload';
+  preview.hidden = true;
+  const privacy = node('p', 'tryon-privacy', 'Your photo is sent only when you press Create my try-on. It goes to the store’s try-on service and its connected Mac for processing with ChatGPT. Access expires after 24 hours. Stored-image cleanup can wait for the Mac to reconnect. Use Remove below to request removal sooner; a running generation may already be processing your photo.');
+  const memoryNotice = node('p', 'tryon-help', 'Try-on requests require ChatGPT sign in. Request access stays in this page’s memory. Refreshing or leaving this page loses access to its progress and removal controls.');
+  const signin = node('a', 'tryon-signin', 'Sign in with ChatGPT ↗');
+  signin.href = `/signin-with-chatgpt?return_to=${encodeURIComponent(`/s/${shopSlug}`)}`;
+  signin.target = '_top';
+  signin.hidden = tryonConfig.requiresSignIn !== true;
+  const consentLabel = node('label', 'tryon-consent');
+  const consent = node('input');
+  consent.type = 'checkbox';
+  consent.disabled = !serviceAvailable;
+  consentLabel.append(consent, node('span', '', 'I consent to this photo being processed for an AI try-on. I am the person pictured or have their permission.'));
+  const submit = node('button', 'button button-primary', 'Create my try-on');
+  submit.type = 'button';
+  submit.disabled = true;
+  form.append(fileLabel, help, preview, privacy, memoryNotice, signin, consentLabel, submit);
+  const status = node('p', 'tryon-status', serviceAvailable ? 'Choosing a photo does not upload it or start a try-on.' : 'Try-on is currently unavailable. You can still enquire with the seller.');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  const result = node('img', 'tryon-result');
+  result.alt = `AI try-on preview of ${text(product.title)}. This is not a fit guarantee.`;
+  result.hidden = true;
+  const actions = node('div', 'tryon-actions');
+  const check = node('button', 'button button-outline', 'Check again');
+  check.type = 'button';
+  check.hidden = true;
+  const remove = node('button', 'button button-outline', 'Cancel and remove my photo');
+  remove.type = 'button';
+  remove.hidden = true;
+  actions.append(check, remove);
+  section.append(form, status, result, actions);
+  let selectedFile = null;
+  let localUrl = '';
+  let resultUrl = '';
+  const productKey = text(product.id);
+  let pending = tryonPending.has(productKey);
+  let disposed = false;
+  let fileGeneration = 0;
+  let timer = null;
+  let pollController = null;
+  let pollCount = 0;
+  let pollingGeneration = 0;
+  let currentRequestId = '';
+  let job = tryonJobs.get(text(product.id)) || null;
+
+  const revokeLocal = () => {
+    if (localUrl) URL.revokeObjectURL(localUrl);
+    localUrl = '';
+    preview.removeAttribute('src');
+    preview.hidden = true;
+  };
+  const stopPolling = () => {
+    pollingGeneration += 1;
+    clearTimeout(timer);
+    timer = null;
+    pollController?.abort();
+    pollController = null;
+  };
+  const updateSubmit = () => { submit.disabled = !serviceAvailable || !selectedFile || !consent.checked || pending || Boolean(job); };
+  const jobPath = () => `/api/platform/tryon/${encodeURIComponent(job.id)}`;
+  const tokenHeaders = () => ({ 'X-Tryon-Token': job.token });
+  const expiresMessage = () => job.expiresAt && Number.isFinite(Date.parse(job.expiresAt)) ? ` Available until ${new Date(job.expiresAt).toLocaleString()}.` : '';
+
+  async function loadResult(generation) {
+    const expected = `${jobPath()}/result`;
+    if (job.resultUrl !== expected) throw new Error('The service did not provide a valid result. You can check again or remove this request.');
+    const response = await fetch(expected, { credentials: 'omit', mode: 'same-origin', headers: tokenHeaders(), signal: pollController?.signal });
+    if (!response.ok) throw new Error('The preview could not be loaded. Check again to retry.');
+    const blob = await response.blob();
+    if (!blob.size || !['image/jpeg', 'image/png', 'image/webp'].includes(blob.type.split(';')[0].toLowerCase())) throw new Error('The service did not return a supported preview image.');
+    if (disposed || generation !== pollingGeneration) return;
+    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    resultUrl = URL.createObjectURL(blob);
+    result.src = resultUrl;
+    result.hidden = false;
+    status.textContent = `Your AI preview is ready. Colour, garment details and fit may differ.${expiresMessage()}`;
+    check.hidden = true;
+  }
+
+  async function poll() {
+    if (disposed || !job) return;
+    stopPolling();
+    const generation = pollingGeneration;
+    check.hidden = true;
+    check.disabled = true;
+    pollController = new AbortController();
+    const requestController = pollController;
+    const timeout = setTimeout(() => requestController.abort(), 30_000);
+    try {
+      const data = await apiJson(jobPath(), { headers: tokenHeaders(), signal: requestController.signal });
+      if (disposed || generation !== pollingGeneration) return;
+      if (data.id !== job.id || !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(data.status)) throw new Error('The request status could not be read.');
+      Object.assign(job, data, { token: job.token });
+      remove.hidden = false;
+      remove.textContent = ['queued', 'running'].includes(job.status) ? 'Cancel and remove my photo' : 'Remove my photo and result';
+      if (job.status === 'succeeded') {
+        await loadResult(generation);
+      } else if (job.status === 'failed' || job.status === 'cancelled') {
+        status.textContent = job.status === 'cancelled' ? 'This try-on was cancelled. Remove this request before starting another.' : `The try-on could not finish. ${text(job.error?.message || job.error) || 'Please remove this request before trying again.'}`;
+      } else {
+        pollCount += 1;
+        const elapsed = Math.floor((Date.now() - (job.submittedAt || Date.now())) / 1000 / 60);
+        status.textContent = job.status === 'queued' ? 'Your request is queued for the connected Mac. It will run when the Mac service is available.' : 'Your try-on is being created with ChatGPT on the connected Mac.';
+        if (elapsed >= 5) status.textContent += ' It has taken more than 5 minutes. Keep waiting or cancel your request.';
+        if (pollCount < 90) timer = setTimeout(() => void poll(), 5000);
+        else {
+          status.textContent += ' Automatic checks have paused. Use Check again for an update; this will not submit another try-on.';
+          check.hidden = false;
+        }
+      }
+    } catch (cause) {
+      if (!disposed && generation === pollingGeneration) {
+        if (cause.status === 410) {
+          tryonJobs.delete(productKey);
+          job = null;
+          if (resultUrl) URL.revokeObjectURL(resultUrl);
+          resultUrl = '';
+          result.removeAttribute('src');
+          result.hidden = true;
+          form.hidden = false;
+          consent.checked = false;
+          currentRequestId = '';
+          remove.hidden = true;
+          check.hidden = true;
+          status.textContent = 'This request has expired and its preview can no longer be accessed. Choose a photo and consent again to request a new try-on.';
+          updateSubmit();
+        } else {
+          status.textContent = requestController.signal.aborted ? 'The status check timed out. Your request may still be running. Check again; a new try-on will not be submitted.' : text(cause.message) || 'The status could not be checked. Your request may still be running.';
+          check.hidden = false;
+        }
+      }
+    } finally {
+      clearTimeout(timeout);
+      if (!disposed && generation === pollingGeneration) check.disabled = false;
+    }
+  }
+
+  function showJob() {
+    const moveFocus = form.contains(document.activeElement);
+    form.hidden = true;
+    remove.hidden = false;
+    remove.textContent = ['queued', 'running'].includes(job.status) ? 'Cancel and remove my photo' : 'Remove my photo and result';
+    status.textContent = 'Your try-on request is saved in this page. Checking its progress…';
+    updateSubmit();
+    if (moveFocus) remove.focus();
+    void poll();
+  }
+
+  fileInput.addEventListener('change', async () => {
+    const generation = ++fileGeneration;
+    selectedFile = null;
+    currentRequestId = '';
+    consent.checked = false;
+    revokeLocal();
+    updateSubmit();
+    const file = fileInput.files?.[0];
+    if (!file) { status.textContent = 'No photo selected. Nothing has been uploaded.'; return; }
+    if (!file.size || file.size > maxBytes) {
+      status.textContent = `Choose a non-empty photo smaller than ${Math.round(maxBytes / 1024 / 1024)} MiB. Nothing has been uploaded.`;
+      fileInput.value = '';
+      return;
+    }
+    let valid = false;
+    try { valid = await validPhoto(file); } catch { /* An unreadable file is rejected below. */ }
+    if (disposed || generation !== fileGeneration) return;
+    if (!valid) {
+      status.textContent = 'Choose a valid JPG, PNG or WebP image. Nothing has been uploaded.';
+      fileInput.value = '';
+      return;
+    }
+    localUrl = URL.createObjectURL(file);
+    preview.src = localUrl;
+    preview.hidden = false;
+    status.textContent = 'Checking your photo on this device. Nothing has been uploaded.';
+    try {
+      await preview.decode();
+    } catch {
+      if (!disposed && generation === fileGeneration) {
+        fileInput.value = '';
+        revokeLocal();
+        status.textContent = 'This image could not be opened. Choose a different photo. Nothing has been uploaded.';
+      }
+      return;
+    }
+    if (disposed || generation !== fileGeneration) return;
+    selectedFile = file;
+    status.textContent = 'Photo selected on your device. Review the consent and press Create my try-on to upload it.';
+    updateSubmit();
+  });
+  result.addEventListener('error', () => {
+    if (disposed || !job || !resultUrl) return;
+    result.hidden = true;
+    status.textContent = 'The preview image could not be displayed. Check again to reload it, or remove this request.';
+    check.hidden = false;
+  });
+  consent.addEventListener('change', updateSubmit);
+  submit.addEventListener('click', async () => {
+    if (!serviceAvailable || !selectedFile || !consent.checked || pending || job) return;
+    pending = true;
+    tryonPending.add(productKey);
+    const file = selectedFile;
+    currentRequestId ||= requestId();
+    updateSubmit();
+    submit.textContent = 'Sending your request…';
+    status.textContent = 'Uploading your photo and requesting a try-on…';
+    fileInput.disabled = true;
+    consent.disabled = true;
+    try {
+      const dataUrl = await fileDataUrl(file);
+      if (disposed) return;
+      const data = await apiJson('/api/platform/tryon', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ shopSlug, productId: text(product.id), photo: { dataUrl, fileName: file.name.slice(0, 160) }, consent: true, requestId: currentRequestId }),
+      });
+      if (!new RegExp(`^${UUID}$`, 'i').test(data.id) || typeof data.token !== 'string' || !data.token || !['queued', 'running', 'succeeded', 'failed', 'cancelled'].includes(data.status)) throw new Error('The request could not be confirmed. Try again with the same photo to check the submission.');
+      job = { id: data.id, token: data.token, status: data.status, submittedAt: Date.now() };
+      tryonJobs.set(text(product.id), job);
+      selectedFile = null;
+      if (!disposed) {
+        revokeLocal();
+        fileInput.value = '';
+        showJob();
+      }
+    } catch (cause) {
+      if (!disposed) {
+        status.textContent = cause.status === 401 ? 'Sign in with ChatGPT to request a try-on. Your photo has not been queued.' : `${text(cause.message)} No automatic retry has been made.`;
+        if (cause.status === 401) signin.hidden = false;
+      }
+    } finally {
+      pending = false;
+      tryonPending.delete(productKey);
+      if (!disposed) {
+        submit.textContent = 'Create my try-on';
+        fileInput.disabled = !serviceAvailable;
+        consent.disabled = !serviceAvailable;
+        updateSubmit();
+      }
+      document.dispatchEvent(new CustomEvent('tryon-job-change', { detail: { productKey, owner: section } }));
+    }
+  });
+  const observeSubmission = event => {
+    if (disposed || event.detail.productKey !== productKey || event.detail.owner === section || job) return;
+    pending = tryonPending.has(productKey);
+    job = tryonJobs.get(productKey) || null;
+    fileInput.disabled = !serviceAvailable || pending;
+    consent.disabled = !serviceAvailable || pending;
+    if (job) showJob();
+    else if (!pending) status.textContent = 'The previous submission was not confirmed. Select a photo to try again.';
+    updateSubmit();
+  };
+  document.addEventListener('tryon-job-change', observeSubmission);
+  check.addEventListener('click', () => { pollCount = 0; void poll(); });
+  remove.addEventListener('click', async () => {
+    if (!job || remove.disabled) return;
+    stopPolling();
+    remove.disabled = true;
+    check.disabled = true;
+    status.textContent = 'Removing your request, photo and result…';
+    try {
+      await apiJson(jobPath(), { method: 'DELETE', headers: tokenHeaders() });
+      tryonJobs.delete(text(product.id));
+      job = null;
+      if (disposed) return;
+      if (resultUrl) URL.revokeObjectURL(resultUrl);
+      resultUrl = '';
+      result.removeAttribute('src');
+      result.hidden = true;
+      remove.hidden = true;
+      check.hidden = true;
+      form.hidden = false;
+      consent.checked = false;
+      currentRequestId = '';
+      status.textContent = 'Your request has been removed. Choose a photo and consent again to start a new try-on.';
+      updateSubmit();
+      fileInput.focus();
+    } catch (cause) {
+      if (!disposed) { status.textContent = `The request could not be removed. ${text(cause.message)}`; check.hidden = false; }
+    } finally {
+      if (!disposed) { remove.disabled = false; check.disabled = false; }
+    }
+  });
+  activeTryonCleanup = () => {
+    disposed = true;
+    fileGeneration += 1;
+    stopPolling();
+    revokeLocal();
+    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    resultUrl = '';
+    selectedFile = null;
+    document.removeEventListener('tryon-job-change', observeSubmission);
+  };
+  if (pending) {
+    fileInput.disabled = true;
+    consent.disabled = true;
+    status.textContent = 'Your request is still being submitted. Please wait; another try-on will not be submitted.';
+  }
+  if (job) showJob();
+  return section;
+}
+
 function openProduct(product, trigger) {
+  activeVideoCleanup?.();
+  activeVideoCleanup = null;
+  activeTryonCleanup?.();
+  activeTryonCleanup = null;
   returnFocus = trigger;
   const title = text(product.title) || 'A look from the collection';
   $('#dialog-title').textContent = title;
@@ -397,7 +817,11 @@ function openProduct(product, trigger) {
   const details = node('div', 'detail-layout');
   details.append(photoSection(product, photosFor(product)), observations(product));
   children.push(details);
+  if (isStore) children.push(tryonSection(product));
   content.replaceChildren(...children);
+  const contact = $('#product-contact');
+  contact.hidden = !isStore;
+  if (isStore) contact.replaceChildren(contactContent(product));
   overlay.hidden = false;
   page.inert = true;
   previousOverflow = document.body.style.overflow;
@@ -410,6 +834,8 @@ function closeProduct() {
   if (overlay.hidden) return;
   activeVideoCleanup?.();
   activeVideoCleanup = null;
+  activeTryonCleanup?.();
+  activeTryonCleanup = null;
   overlay.hidden = true;
   page.inert = false;
   document.body.style.overflow = previousOverflow;
@@ -432,6 +858,9 @@ dialog.addEventListener('keydown', event => {
 document.addEventListener('focusin', event => {
   if (!overlay.hidden && !dialog.contains(event.target)) $('#dialog-close').focus();
 });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !overlay.hidden) { event.preventDefault(); closeProduct(); }
+});
 search.addEventListener('input', renderProducts);
 colourFilter.addEventListener('change', renderProducts);
 videoFilter.addEventListener('change', renderProducts);
@@ -445,22 +874,53 @@ $('#clear-filters').addEventListener('click', () => {
 
 async function init() {
   try {
-    const response = await fetch('./catalogue.json', { method: 'GET', credentials: 'omit' });
+    const response = await fetch(isStore ? `/api/platform/shop/${encodeURIComponent(shopSlug)}` : './catalogue.json', { method: 'GET', credentials: 'omit', mode: 'same-origin' });
     if (!response.ok) throw new Error('Catalogue unavailable');
     const catalogue = await response.json();
     if (!Array.isArray(catalogue.products)) throw new Error('Invalid catalogue');
     products = catalogue.products;
-    const seller = catalogue.seller || {};
+    seller = catalogue.seller || {};
     const sellerName = text(seller.name);
     const handle = text(seller.handle);
     $('#seller-handle').textContent = handle ? (handle.startsWith('@') ? handle : `@${handle}`) : sellerName || 'THE COLLECTION';
-    if (sellerName) document.title = `${sellerName} — Collection preview · rd.ai studio`;
-    if (text(catalogue.notice)) $('#catalogue-notice').textContent = `${text(catalogue.notice)} Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.`;
+    if (sellerName) document.title = `${sellerName} — ${isStore ? 'Shop the collection' : 'Collection preview'} · rd.ai studio`;
+    if (isStore) {
+      document.body.classList.add('storefront');
+      const storeName = sellerName || 'The store';
+      document.querySelectorAll('.brand').forEach(brand => {
+        brand.replaceChildren(document.createTextNode(storeName), node('small', '', 'SHOP'));
+        brand.href = `/s/${encodeURIComponent(shopSlug)}`;
+        brand.setAttribute('aria-label', `${storeName} storefront home`);
+      });
+      $('#preview-label').textContent = 'SHOP THE COLLECTION';
+      $('#hero-eyebrow').textContent = 'DIRECT FROM THE STORE';
+      $('#hero-title').replaceChildren(document.createTextNode(storeName), node('br'), node('em', '', 'The collection.'));
+      $('#hero-description').textContent = text(seller.description) || 'Explore the collection, see the details, and enquire directly with the store.';
+      $('#hero-image-label').textContent = 'THE COLLECTION';
+      $('#hero-product-count + span').textContent = 'Photos & reels from the store';
+      $('#preview-note-heading').textContent = 'A direct line to the store';
+      $('#catalogue-notice').textContent = 'Product information is published by the store. Missing details are marked “Ask the seller”. Confirm sizing, included pieces, prices and current availability before ordering.';
+      $('#preview-extra').textContent = 'Use WhatsApp to enquire about a look. AI try-on is available only when this store’s connected service is enabled; it starts only with your photo, consent and a button press.';
+      $('#footer-description').textContent = storeName;
+      $('#footer-label').textContent = 'Powered by rd.ai studio';
+      $('#dialog-disclaimer').textContent = 'Confirm the price, fabric, colour, fit, included pieces and availability directly with the store. AI try-on previews do not guarantee fit or exact garment details.';
+      document.querySelector('meta[name="description"]').content = `Explore ${storeName}’s collection and enquire directly with the store.`;
+      $('#store-contact').replaceChildren(contactContent());
+      $('#store-contact').hidden = false;
+      try {
+        const config = await apiJson(`/api/platform/tryon/config?shop=${encodeURIComponent(shopSlug)}`);
+        tryonConfig = { available: config.available === true, reason: text(config.reason), requiresSignIn: config.requiresSignIn === true, maxPhotoBytes: Number(config.maxPhotoBytes) || MAX_PHOTO_BYTES };
+      } catch {
+        tryonConfig = { available: false, reason: 'The try-on service could not be reached. You can still enquire with the seller.' };
+      }
+    } else if (text(catalogue.notice)) {
+      $('#catalogue-notice').textContent = `${text(catalogue.notice)} Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.`;
+    }
     $('#hero-product-count').textContent = `${products.length} ${products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
     const heroProduct = products.find(product => photosFor(product).length);
     if (heroProduct) {
       const hero = $('#hero-image');
-      hero.src = mediaPath(photosFor(heroProduct)[0].filename);
+      hero.src = photoSource(photosFor(heroProduct)[0]);
       hero.alt = text(heroProduct.title) || 'Outfit from the sample collection';
       hero.hidden = false;
     }
@@ -471,7 +931,22 @@ async function init() {
       return option;
     }));
     renderProducts();
+    if (isStore && location.hash) {
+      let id = '';
+      try { id = decodeURIComponent(location.hash.slice(1)); } catch { /* A malformed fragment does not open a product. */ }
+      const product = products.find(item => text(item.id) === id);
+      const trigger = [...grid.querySelectorAll('.product-card')].find(item => item.dataset.productId === id)?.querySelector('.cover-button');
+      if (product && trigger) openProduct(product, trigger);
+    }
   } catch {
+    if (isStore) {
+      $('#hero-title').textContent = 'Store unavailable';
+      $('#hero-description').textContent = 'This store may not be published yet, or the link may have changed.';
+      $('#preview-note-heading').textContent = 'This store could not be opened';
+      $('#catalogue-notice').textContent = 'Check the store link or try again later.';
+      $('#preview-extra').hidden = true;
+      $('#load-error p').textContent = 'Check the store link or refresh the page to try again.';
+    }
     $('#load-error').hidden = false;
     $('#result-count').textContent = 'Collection unavailable';
     search.disabled = true;

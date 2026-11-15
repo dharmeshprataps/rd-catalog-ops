@@ -2,6 +2,30 @@
 
 Turn up to 100 posts from an Instagram profile into product groups, a browseable catalogue, original playable Reels and a shopper photo try-on.
 
+## Mobile seller platform
+
+The hosted `/seller` workspace is separate from the trusted Mac operator console. Sellers sign in with ChatGPT, create their own shop, and enter their **WhatsApp number with country code** in Shop settings. Each seller owns only their own products and media. New stores start empty; nobody can claim the sample seller's catalogue.
+
+Add a product using an original Instagram Reel link or an MP4 upload (up to 25 MiB). Video uploads can provide a cover frame in the browser; a separate JPEG/PNG/WebP cover photo can also be uploaded (up to 8 MiB). A Reel link is saved as a source link, not silently downloaded or advertised as a locally playable video. Drafts stay private. Publishing requires explicit confirmation of the product details and a configured WhatsApp number. Stock status, edits and archiving are reversible; stale edits return a conflict instead of overwriting newer changes.
+
+Customers browse `/s/SHOP-SLUG` on their phones and tap **Enquire on WhatsApp**. This opens the seller's chat with the product and catalogue link prefilled; no message is sent automatically. The site uses D1 for durable records and private R2 storage for uploads; browser storage is not the database.
+
+### Hosted try-on → private Mac worker
+
+The website submits a private, consent-based job. The Mac connects **outbound over HTTPS**, claims one job at a time, uses the existing signed-in native ChatGPT image-generation worker, and returns only a verified generated image. No public Mac port, browser automation, shared ChatGPT login, API key or paid-provider fallback is exposed. The Mac must remain awake and connected. [Official image-generation documentation](https://learn.chatgpt.com/docs/image-generation) explains the included Codex usage limits; every preview consumes that allowance.
+
+To protect the account, only operator-approved shop slugs in hosted `TRYON_ALLOWED_SHOPS` can submit jobs. Sellers cannot enable themselves. This pilot also requires shopper sign-in, explicit photo consent, a published garment photo, a fresh request ID, no active job, and a limit of two requests per person / five total per rolling 24 hours. Duplicate requests and uncertain interrupted generations never automatically regenerate. The old read-only sample remains separate from live seller shops.
+
+    npm run bridge:configure -- --site https://YOUR-PUBLISHED-SITE
+    npm run bridge:check
+    npm run bridge:start
+
+Configuration is generated in ignored, mode-600 `.env.bridge`; it is never included in the hosted artifact. Set the same `TRYON_BRIDGE_SECRET` as a secret using Sites environment controls, and set `TRYON_ALLOWED_SHOPS` to an explicit comma-separated approved slug list. Starting the worker with no approved shops cannot create public generations. The worker is a foreground process, not an installed login daemon; stopping its terminal/process or putting the Mac to sleep makes it unavailable.
+
+Request and result **access expires after 24 hours**. Explicit removal fences future completion and removes stored files. Physical expired-image cleanup runs when the Mac worker connects; files can remain in private storage while it is offline. Cancellation cannot recall processing already started at OpenAI or guarantee removal of an unproven late native-tool cache artifact. No broad sweep of shared generated images is used. Keep the page open: its private result token is held only in memory and is not a public URL.
+
+For development, run `npm run prepare:platform` then `npm run dev:seller`. The provided Sites development sign-in simulation works only on loopback; production identity remains Sites-owned. Source lives in `platform/hosted`, `platform/backend`, `platform/seller` and `preview`. Only reviewed sample assets are copied by the preparation script. `npm test` includes ownership, upload, queue, storage-race and simulated native-worker regression checks; it does not make real image-generation calls.
+
 ## Run locally
 
 Requires Node.js 20.11+, the installed Codex CLI signed in using ChatGPT, and the existing InstagramMediaQueue browser runtime/session on this Mac. FFmpeg/FFprobe validate saved Reel videos; unverified downloads use the original Instagram player instead.

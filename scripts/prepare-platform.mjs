@@ -1,0 +1,43 @@
+import { cp, mkdir, readFile, writeFile, lstat, rm, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const hosted = path.join(root, 'platform/hosted');
+const publicRoot = path.join(hosted, 'public');
+await mkdir(path.join(publicRoot, 'seller'), { recursive: true });
+await mkdir(path.join(hosted, 'server'), { recursive: true });
+for (const name of ['app.js', 'styles.css', 'index.html']) {
+  await cp(path.join(root, 'preview', name), path.join(publicRoot, name));
+  await cp(path.join(root, 'platform/seller', name), path.join(publicRoot, 'seller', name));
+}
+for (const name of await readdir(path.join(root, 'platform/backend'))) {
+  if (name.endsWith('.mjs')) await cp(path.join(root, 'platform/backend', name), path.join(hosted, 'server', name));
+}
+// Reuse only the previously reviewed public sample export, never private intake directories.
+const sample = path.join(root, 'workspace/sites/approved-sample-assets/dist');
+const marker = JSON.parse(await readFile(path.join(sample, '.preview-build.json'), 'utf8'));
+if (!JSON.stringify(marker).includes('prateekandchander-pipeline-proof-2026-11-14')) throw new Error('Unexpected sample export');
+await cp(path.join(sample, 'catalogue.json'), path.join(publicRoot, 'catalogue.json'));
+await mkdir(path.join(publicRoot, 'media'), { recursive: true });
+const catalogue = JSON.parse(await readFile(path.join(sample, 'catalogue.json'), 'utf8'));
+const files = new Set(catalogue.products.flatMap(p => [...p.photos, ...p.reels].map(m => m.filename).filter(Boolean)));
+for (const name of files) {
+  if (!/^[a-zA-Z0-9._-]+$/.test(name)) throw new Error('Invalid public asset');
+  const src = path.join(sample, 'media', name);
+  if (!(await lstat(src)).isFile() || (await lstat(src)).isSymbolicLink()) throw new Error('Invalid sample asset');
+  await cp(src, path.join(publicRoot, 'media', name));
+}
+// HTML routes use the original document shells without React rewriting or hydration.
+const shell = async (routePath, relativeHtml) => {
+  const html = await readFile(path.join(publicRoot, relativeHtml), 'utf8');
+  const dir = path.join(hosted, 'app', routePath);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'route.ts'), `export const dynamic = 'force-dynamic';\nconst html = ${JSON.stringify(html).replaceAll('<', '\\u003c')};\nexport function GET() { return new Response(html, {headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}}); }\n`);
+};
+await shell('', 'index.html');
+await shell('seller', 'seller/index.html');
+await shell('s/[slug]', 'index.html');
+await rm(path.join(publicRoot, 'index.html'));
+await rm(path.join(publicRoot, 'seller/index.html'));
+console.log(JSON.stringify({ hosted, sampleProducts: catalogue.products.length, sampleFiles: files.size }));

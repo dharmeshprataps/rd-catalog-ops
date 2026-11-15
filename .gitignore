@@ -5,3 +5,5 @@ dist/
 .env
 .env.*
 !.env.example
+platform/hosted/public/
+platform/hosted/server/
