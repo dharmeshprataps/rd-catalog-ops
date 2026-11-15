@@ -11,6 +11,8 @@
     "dev": "node scripts/dev-server.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:browser": "node scripts/browser-smoke.mjs",
+    "test:preview:browser": "node scripts/preview-browser-smoke.mjs",
+    "export:preview": "node scripts/export-shopper-preview.mjs",
     "import:instagram": "node scripts/import-instagram-profile.mjs"
   },
   "engines": {

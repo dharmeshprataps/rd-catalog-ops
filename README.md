@@ -56,6 +56,24 @@ Photo selection uses a visible native file input. Shoppers can also drop a photo
 
 ## Verification and commands
 
+### Read-only phone previews
+
+Published sample: [Prateek & Chander collection preview](https://rdai-prateek-chander-preview.magic-flame-0058.chatgpt.site). It contains the seven analyzed product groups and nine original Reel references. It is a read-only demonstration, not a seller-approved transactional storefront.
+
+The shopper-only templates in `preview/` are separate from the local operator app. To prepare an analyzed collection for hosting:
+
+    npm run export:preview -- prateekandchander-pipeline-proof-2026-11-14 workspace/sites/YOUR_SITE/dist
+
+The export copies only product-referenced photos and verified Reel videos. Its JSON uses a strict public-field allowlist; it excludes account configuration, contact fields, raw intake/audit data, excluded posts and unconfirmed prices. Source/output symlinks and mismatched video associations are rejected. Do not upload the original `app/`, private workspace, or local server.
+
+This hosted version is read-only: browsing, search, garment details and original videos work without the Mac being online. It deliberately has no photo upload, generation, seller editing or operator endpoints. Enable public hosting only with the user's authorization for the included media. Site identity and generated deployment files live under ignored `workspace/sites/`.
+
+Reuse the existing Site identity at `workspace/sites/rdai-phone-preview-2026-11-15/.openai/hosting.json` for updates rather than registering another Site.
+
+With the exported files served on loopback, run `PREVIEW_BASE_URL=http://127.0.0.1:4182 npm run test:preview:browser` for desktop/mobile search, modal accessibility and all nine sample Reel references. This check rejects mutations, operational API calls, external requests, failed resources and layout overflow; it never starts image generation.
+
+### Local verification
+
     npm test
     npm run test:browser
     npm run import:instagram -- --profile https://www.instagram.com/SELLER/ --limit 100
