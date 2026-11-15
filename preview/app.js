@@ -9,7 +9,9 @@ const videoFilter = $('#video-filter');
 let products = [];
 let returnFocus = null;
 let previousOverflow = '';
-let activeVideo = null;
+let activeVideoCleanup = null;
+const MAX_REEL_BYTES = 25 * 1024 * 1024;
+const REEL_DOWNLOAD_TIMEOUT_MS = 45_000;
 
 function text(value) {
   if (value == null) return '';
@@ -101,6 +103,36 @@ function renderProducts() {
   $('#result-count').textContent = `${filtered.length} of ${products.length} ${products.length === 1 ? 'look' : 'looks'}${query || selectedColour || videoFilter.checked ? ' shown' : ' to explore'}`;
 }
 
+async function reelBlob(source, signal) {
+  const url = new URL(source, location.href);
+  if (url.origin !== location.origin || !/\.mp4$/i.test(url.pathname)) throw new Error('Invalid reel source');
+  const response = await fetch(url, { method: 'GET', mode: 'same-origin', credentials: 'omit', signal });
+  if (!response.ok) throw new Error('Reel unavailable');
+  const declaredSize = Number(response.headers.get('content-length'));
+  if (declaredSize > MAX_REEL_BYTES) {
+    await response.body?.cancel();
+    throw new Error('Reel too large');
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Reel unavailable');
+  const chunks = [];
+  let size = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_REEL_BYTES) {
+      await reader.cancel();
+      throw new Error('Reel too large');
+    }
+    chunks.push(value);
+  }
+  const blob = new Blob(chunks, { type: 'video/mp4' });
+  if (!size || await blob.slice(4, 8).text() !== 'ftyp') throw new Error('Invalid reel file');
+  if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+  return blob;
+}
+
 function reelSection(product, reels) {
   const section = node('section', 'reel-section');
   const heading = node('h3', 'section-title', 'See it in motion.');
@@ -114,9 +146,9 @@ function reelSection(product, reels) {
   const video = node('video');
   video.controls = true;
   video.playsInline = true;
-  video.preload = 'metadata';
+  video.muted = true;
+  video.preload = 'none';
   video.setAttribute('aria-label', `Reel for ${text(product.title)}`);
-  activeVideo = video;
   frame.append(video);
   const error = node('p', 'reel-error', 'This reel could not play here. Try another reel or open its original source below.');
   error.hidden = true;
@@ -142,9 +174,37 @@ function reelSection(product, reels) {
     return button;
   });
   selector.append(...buttons);
-  function selectReel(index) {
+  let selectedSource = '';
+  let generation = 0;
+  let controller = null;
+  let loadingPromise = null;
+  let blobUrl = '';
+  let prepared = false;
+  let disposed = false;
+  function releaseSource() {
+    generation += 1;
+    controller?.abort();
+    controller = null;
+    loadingPromise = null;
+    prepared = false;
     video.pause();
+    video.removeAttribute('src');
+    video.load();
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = '';
+  }
+  activeVideoCleanup = () => {
+    disposed = true;
+    releaseSource();
+  };
+  function playLabel() {
+    play.textContent = video.paused ? 'Play reel' : 'Pause reel';
+    play.setAttribute('aria-label', video.paused ? 'Play selected reel' : 'Pause selected reel');
+  }
+  function selectReel(index) {
+    releaseSource();
     const localSource = mediaPath(reels[index].filename);
+    selectedSource = localSource;
     frame.hidden = !localSource;
     play.hidden = !localSource;
     if (localSource) {
@@ -164,27 +224,86 @@ function reelSection(product, reels) {
     status.textContent = localSource ? `Reel ${index + 1} of ${reels.length}. Ready to play.` : `Reel ${index + 1} of ${reels.length}. Open the original source to watch this reel.`;
     play.textContent = 'Play reel';
     play.setAttribute('aria-label', 'Play selected reel');
+    play.disabled = false;
+    play.removeAttribute('aria-busy');
   }
-  play.addEventListener('click', async () => {
-    if (!video.paused) { video.pause(); return; }
+  async function playPrepared(token) {
     try {
       await video.play();
     } catch {
-      status.textContent = 'Playback could not start. Try the native player controls.';
+      if (!disposed && token === generation) status.textContent = 'Reel ready. Tap Play again to start.';
     }
+  }
+  async function prepareAndPlay() {
+    if (disposed || !selectedSource) return;
+    if (loadingPromise) return loadingPromise;
+    const token = generation;
+    if (prepared) return playPrepared(token);
+    controller = new AbortController();
+    const requestController = controller;
+    let timedOut = false;
+    const downloadTimer = setTimeout(() => {
+      timedOut = true;
+      requestController.abort();
+    }, REEL_DOWNLOAD_TIMEOUT_MS);
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    error.hidden = true;
+    play.disabled = true;
+    play.textContent = 'Loading reel…';
+    play.setAttribute('aria-label', 'Loading selected reel');
+    play.setAttribute('aria-busy', 'true');
+    status.textContent = 'Loading the reel for smooth playback and seeking…';
+    loadingPromise = (async () => {
+      try {
+        const blob = await reelBlob(selectedSource, requestController.signal);
+        clearTimeout(downloadTimer);
+        if (disposed || token !== generation) return;
+        blobUrl = URL.createObjectURL(blob);
+        prepared = true;
+        video.src = blobUrl;
+        video.load();
+        await playPrepared(token);
+      } catch (cause) {
+        if (disposed || token !== generation || (requestController.signal.aborted && !timedOut)) return;
+        error.hidden = false;
+        error.textContent = timedOut ? 'This reel took too long to load. Try Play again or open the original reel below.' : cause.message === 'Reel too large' ? 'This reel is too large to play in this preview. Open the original reel below.' : 'This reel could not load. Try Play again or open the original reel below.';
+        status.textContent = timedOut ? 'Loading timed out. Tap Play to try again.' : 'Reel could not load. You can try again.';
+      } finally {
+        clearTimeout(downloadTimer);
+        if (!disposed && token === generation) {
+          controller = null;
+          loadingPromise = null;
+          play.disabled = false;
+          play.removeAttribute('aria-busy');
+          playLabel();
+        }
+      }
+    })();
+    return loadingPromise;
+  }
+  play.addEventListener('click', () => {
+    if (!video.paused) { video.pause(); return; }
+    void prepareAndPlay();
   });
   video.addEventListener('play', () => {
-    play.textContent = 'Pause reel';
-    play.setAttribute('aria-label', 'Pause selected reel');
-    status.textContent = 'Playing. You can seek using the player controls.';
+    if (!prepared) {
+      video.pause();
+      void prepareAndPlay();
+      return;
+    }
+    playLabel();
+    status.textContent = video.muted ? 'Playing muted. Use the player controls to seek or turn on sound.' : 'Playing. You can seek using the player controls.';
   });
   video.addEventListener('pause', () => {
-    play.textContent = 'Play reel';
-    play.setAttribute('aria-label', 'Play selected reel');
+    if (!prepared || loadingPromise || disposed) return;
+    playLabel();
     if (!video.ended) status.textContent = 'Paused. Press play to continue.';
   });
   video.addEventListener('ended', () => { status.textContent = 'Reel finished. Play it again or choose another reel.'; });
   video.addEventListener('error', () => {
+    if (!prepared || disposed) return;
     error.hidden = false;
     status.textContent = 'Reel unavailable in the player.';
   });
@@ -289,12 +408,8 @@ function openProduct(product, trigger) {
 
 function closeProduct() {
   if (overlay.hidden) return;
-  if (activeVideo) {
-    activeVideo.pause();
-    activeVideo.removeAttribute('src');
-    activeVideo.load();
-    activeVideo = null;
-  }
+  activeVideoCleanup?.();
+  activeVideoCleanup = null;
   overlay.hidden = true;
   page.inert = false;
   document.body.style.overflow = previousOverflow;

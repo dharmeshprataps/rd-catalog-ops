@@ -18,6 +18,20 @@ const violations = [];
 try {
   for (const size of [{ name: 'desktop', width: 1440, height: 1100 }, { name: 'mobile', width: 390, height: 844 }]) {
     const context = await browser.newContext({ viewport: { width: size.width, height: size.height }, reducedMotion: 'reduce', isMobile: size.name === 'mobile', hasTouch: size.name === 'mobile' });
+    await context.addInitScript(() => {
+      const create = URL.createObjectURL.bind(URL);
+      const revoke = URL.revokeObjectURL.bind(URL);
+      window.__previewLiveUrls = new Set();
+      URL.createObjectURL = blob => {
+        const url = create(blob);
+        window.__previewLiveUrls.add(url);
+        return url;
+      };
+      URL.revokeObjectURL = url => {
+        window.__previewLiveUrls.delete(url);
+        revoke(url);
+      };
+    });
     const page = await context.newPage();
     const consoleErrors = [];
     const pageErrors = [];
@@ -88,21 +102,22 @@ try {
         assert.equal(await page.locator('.mixed-notice').isVisible(), product.reels[index].mixedProducts, `${size.name}: mixed look warning`);
         const video = page.locator('.reel-player video');
         await video.evaluate(element => { element.muted = true; });
+        await page.locator('.reel-play').click();
         await page.waitForFunction(() => {
           const video = document.querySelector('.reel-player video');
           return video && video.readyState >= 1 && Number.isFinite(video.duration) && video.duration > 0;
         }, null, { timeout: 20000 });
-        await page.locator('.reel-play').click();
         await page.waitForFunction(() => {
           const video = document.querySelector('.reel-player video');
           return video && !video.paused && video.currentTime > 0.2;
         }, null, { timeout: 15000 });
+        assert.equal(await video.evaluate(element => element.currentSrc.startsWith('blob:')), true, `${size.name}: browser-local reel buffer`);
         const advanced = await video.evaluate(element => element.currentTime);
         await page.locator('.reel-play').click();
         await page.waitForFunction(() => document.querySelector('.reel-player video')?.paused === true && document.querySelector('.reel-play')?.textContent === 'Play reel');
         assert.equal(await page.locator('.reel-play').textContent(), 'Play reel');
         const seek = await video.evaluate(async element => {
-          const target = Math.min(Math.max(1, element.duration / 2), element.duration - 0.2);
+          const target = element.duration / 2;
           await new Promise((resolveSeek, reject) => {
             const timer = setTimeout(() => reject(new Error('Seek timed out')), 10000);
             element.addEventListener('seeked', () => { clearTimeout(timer); resolveSeek(); }, { once: true });
@@ -113,6 +128,17 @@ try {
         assert.equal(seek.controls, true, 'Native playback controls must be enabled');
         assert.equal(seek.paused, true, 'Seeking after pause should stay paused');
         assert.ok(Math.abs(seek.current - seek.target) < 0.25, `${size.name}: seek position`);
+        await page.waitForFunction(target => {
+          const video = document.querySelector('.reel-player video');
+          return video && !video.seeking && Math.abs(video.currentTime - target) < 0.25;
+        }, seek.target);
+        await page.locator('.reel-play').click();
+        await page.waitForFunction(target => {
+          const video = document.querySelector('.reel-player video');
+          return video && !video.paused && video.currentTime > target + 0.2;
+        }, seek.target, { timeout: 15000 });
+        await page.locator('.reel-play').click();
+        await page.waitForFunction(() => document.querySelector('.reel-player video')?.paused === true && document.querySelector('.reel-play')?.textContent === 'Play reel');
         assert.equal(await page.locator('.reel-error').isVisible(), false, `${size.name}: no video error`);
         playback.push({ product: product.id, reel: index + 1, advanced: Number(advanced.toFixed(2)), seek: Number(seek.current.toFixed(2)), duration: Number(seek.duration.toFixed(2)), mixedProducts: product.reels[index].mixedProducts });
         reelReferences += 1;
@@ -126,7 +152,33 @@ try {
       assert.equal(await cover.evaluate(element => document.activeElement === element), true, `${size.name}: focus returns to product`);
     }
     assert.equal(reelReferences, 9);
-    results.push({ viewport: size.name, width: size.width, products: 7, reelReferences, screenshot, search: 'passed', filters: 'passed', overflow: false, consoleErrors, pageErrors, badResponses, mutationRequests: requests.filter(request => !['GET', 'HEAD'].includes(request.method)).length, externalRequests: requests.filter(request => new URL(request.url).origin !== new URL(baseURL).origin).length, playback });
+    assert.equal(await page.evaluate(() => window.__previewLiveUrls.size), 0, `${size.name}: every video URL is revoked on close/switch`);
+    const delayedVideo = async route => {
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 600));
+      try { await route.continue(); } catch { /* The selected request may already be cancelled. */ }
+    };
+    await page.route('**/media/*.mp4', delayedVideo);
+    const closeCover = page.locator(`.product-card[data-product-id="${products[0].id}"] .cover-button`);
+    await closeCover.click();
+    await Promise.all([page.waitForRequest(request => /\/media\/[^/]+\.mp4$/.test(new URL(request.url()).pathname)), page.locator('.reel-play').click()]);
+    assert.equal(await page.locator('.reel-play').isDisabled(), true, `${size.name}: delayed video shows loading`);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(750);
+    assert.equal(await page.locator('#product-modal').isVisible(), false, `${size.name}: close during download stays closed`);
+    assert.equal(await closeCover.evaluate(element => document.activeElement === element), true, `${size.name}: delayed close restores focus`);
+    const multiReel = products.find(product => product.reels.length > 1);
+    await page.locator(`.product-card[data-product-id="${multiReel.id}"] .cover-button`).click();
+    await Promise.all([page.waitForRequest(request => /\/media\/[^/]+\.mp4$/.test(new URL(request.url()).pathname)), page.locator('.reel-play').click()]);
+    await page.locator('.reel-selector button').nth(1).click();
+    await page.waitForTimeout(750);
+    assert.equal(await page.locator('.reel-selector button').nth(1).getAttribute('aria-pressed'), 'true', `${size.name}: delayed first reel cannot replace selection`);
+    assert.equal(await page.locator('.reel-play').isEnabled(), true, `${size.name}: switching restores Play`);
+    assert.equal(await page.locator('.reel-play').textContent(), 'Play reel');
+    assert.equal(await page.locator('.reel-error').isVisible(), false, `${size.name}: cancellation does not show an error`);
+    assert.equal(await page.evaluate(() => window.__previewLiveUrls.size), 0, `${size.name}: cancelled loads create no orphan video URLs`);
+    await page.keyboard.press('Escape');
+    await page.unroute('**/media/*.mp4', delayedVideo);
+    results.push({ viewport: size.name, width: size.width, products: 7, reelReferences, screenshot, search: 'passed', filters: 'passed', cancelledDownloadClose: 'passed', cancelledDownloadSwitch: 'passed', objectUrlCleanup: 'passed', overflow: false, consoleErrors, pageErrors, badResponses, mutationRequests: requests.filter(request => !['GET', 'HEAD'].includes(request.method)).length, externalRequests: requests.filter(request => new URL(request.url).origin !== new URL(baseURL).origin).length, playback });
     console.log(JSON.stringify({ completed: size.name, reelReferences, screenshot }));
     await context.close();
   }

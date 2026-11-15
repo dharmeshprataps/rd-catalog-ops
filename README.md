@@ -68,6 +68,8 @@ The export copies only product-referenced photos and verified Reel videos. Its J
 
 This hosted version is read-only: browsing, search, garment details and original videos work without the Mac being online. It deliberately has no photo upload, generation, seller editing or operator endpoints. Enable public hosting only with the user's authorization for the included media. Site identity and generated deployment files live under ignored `workspace/sites/`.
 
+Hosted Reel playback downloads the selected video only after Play and uses a browser-local buffer so seeking works even when the static host does not support byte ranges. The player starts muted, caps each video at 25 MiB, and cancels downloads and releases buffers when switching Reels or closing the dialog. A 45-second download deadline restores Play for retry on stalled connections. Slow connections may need a moment before playback begins; sound can be enabled with the native controls.
+
 Reuse the existing Site identity at `workspace/sites/rdai-phone-preview-2026-11-15/.openai/hosting.json` for updates rather than registering another Site.
 
 With the exported files served on loopback, run `PREVIEW_BASE_URL=http://127.0.0.1:4182 npm run test:preview:browser` for desktop/mobile search, modal accessibility and all nine sample Reel references. This check rejects mutations, operational API calls, external requests, failed resources and layout overflow; it never starts image generation.
