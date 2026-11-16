@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { decodeQueueImage } from './tryon-queue.mjs';
 import { CatalogError as HttpError, fail, plain, strictObject, createCatalogProduct, updateCatalogProduct, productView, publicProduct } from './catalog-commands.mjs';
 import { submitCatalogIntake, listCatalogIntakes } from './intake.mjs';
+import { resolveSellerBootstrap } from './seller-bootstrap.mjs';
 export { canonicalReelUrl } from './catalog-commands.mjs';
 
 const MAX_JSON = 16 * 1024;
@@ -64,7 +65,7 @@ function shopInput(data,existing) {
 }
 const shopView = (shop) => shop ? {id:shop.id,name:shop.name,slug:shop.slug,instagramHandle:shop.instagram_handle,whatsappNumber:shop.whatsapp_number,description:shop.description} : null;
 const mediaView = (media) => media ? {id:media.id,url:`/api/platform/media/${media.id}`,mimeType:media.mime_type,size:media.byte_size,kind:media.kind} : null;
-async function requireShop(request,repository) { const user = requireUser(request); const shop = await repository.getShopByOwner(user.id); if (!shop) fail(404,'Create your shop first.'); return shop; }
+async function requireShop(request,repository,env) { requireUser(request); const shop = await resolveSellerBootstrap(request,env,repository); if (!shop) fail(404,'Create your shop first.'); return shop; }
 export function validateMediaBytes(bytes) {
   const type = sniff(bytes);
   if (bytes.length > type.limit) fail(413,type.kind === 'photo' ? 'Photos must be 8 MiB or smaller.' : 'Videos must be 25 MiB or smaller.');
@@ -171,13 +172,13 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       const user = identity(request);
       if (!user) return json({user:null,shop:null});
       const repository = options.repository ?? createD1Repository(env.DB);
-      return json({user,shop:shopView(await repository.getShopByOwner(user.id))});
+      return json({user,shop:shopView(await resolveSellerBootstrap(request,env,repository))});
     }
     if (path === 'shop' || path === 'products' || path === 'uploads' || path === 'intake' || /^products\/[^/]+$/.test(path)) requireUser(request);
     const repository = options.repository ?? createD1Repository(env.DB);
     if (path === 'shop' && ['POST','PATCH'].includes(method)) {
       const user = requireUser(request);
-      const existing = await repository.getShopByOwner(user.id);
+      const existing = await resolveSellerBootstrap(request,env,repository);
       if (method === 'POST' && existing) fail(409,'You already have a shop.');
       if (method === 'PATCH' && !existing) fail(404,'Create your shop first.');
       const date = stamp(options);
@@ -187,30 +188,30 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       return json({shop:shopView(saved)},existing ? 200 : 201);
     }
     if (path === 'products' && method === 'GET') {
-      const shop = await requireShop(request,repository);
+      const shop = await requireShop(request,repository,env);
       return json({products:await Promise.all((await repository.listProducts(shop.id)).map((item) => productView(item,repository)))});
     }
     if (path === 'products' && method === 'POST') {
-      const shop=await requireShop(request,repository);
+      const shop=await requireShop(request,repository,env);
       const saved=await createCatalogProduct({repository,shop,data:await readJSON(request),now:options.now});
       return json({product:await productView(saved,repository)},201);
     }
     const productRoute=/^products\/([^/]+)$/.exec(path);
     if(productRoute&&method==='PATCH'){
-      const shop=await requireShop(request,repository);
+      const shop=await requireShop(request,repository,env);
       const saved=await updateCatalogProduct({repository,shop,id:productRoute[1],data:await readJSON(request),now:options.now});
       return json({product:await productView(saved,repository)});
     }
     if(path==='intake'&&method==='GET'){
-      const shop=await requireShop(request,repository);
+      const shop=await requireShop(request,repository,env);
       return json({intakes:await listCatalogIntakes({repository,shop})});
     }
     if(path==='intake'&&method==='POST'){
-      const shop=await requireShop(request,repository);
+      const shop=await requireShop(request,repository,env);
       const result=await submitCatalogIntake({repository,shop,data:await readJSON(request),now:options.now});
       return json(result,result.created?201:200);
     }
-    if (path === 'uploads' && method === 'POST') return await upload(request,env,repository,await requireShop(request,repository),options);
+    if (path === 'uploads' && method === 'POST') return await upload(request,env,repository,await requireShop(request,repository,env),options);
     const publicRoute = /^shop\/([a-z0-9-]{3,64})$/.exec(path);
     if (publicRoute && method === 'GET') {
       const shop = await repository.getShopBySlug(publicRoute[1]);

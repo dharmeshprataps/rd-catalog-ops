@@ -8,6 +8,17 @@ import { buildIntakePlan, exportIntakePlan, main } from '../scripts/instagram-in
 function batch() {
   return { id: 'analyzed-test', status: 'review-required', analysis: { status: 'complete', productCount: 1 }, seller: { name: 'PRIVATE SELLER', whatsappNumber: 'PRIVATE CONTACT' }, sourcePosts: [{ id: 'ig-shortcode', url: 'https://www.instagram.com/reel/shortcode/', caption: '₹999, silk, available in M; PRIVATE CAPTION' }], items: [{ id: 'garment-a', state: 'needs-seller-review', title: 'Observed red ensemble', source: { sourcePostIds: ['ig-shortcode'], sourceUnitIds: ['ig-shortcode:1'] }, design: { category: 'Ensemble', colour: 'Red', silhouette: 'Full flared skirt', embroidery: 'Raised-looking ornament', extra: 'PRIVATE DESIGN' }, facts: { price: { value: '999', status: 'seller-confirmed' }, fabric: { value: 'silk', status: 'seller-confirmed' }, availability: { value: 'in-stock', status: 'seller-confirmed' } }, media: [{ kind: 'instagram-reel', sourcePostId: 'ig-shortcode', url: 'https://instagram.com/reel/shortcode/?tracking=PRIVATE' }], notes: ['PRIVATE NOTES'], audit: [{ secret: 'PRIVATE AUDIT' }] }] };
 }
+function multiGarmentProfile() {
+  const value = batch(), template = value.items[0];
+  value.sourcePosts = Array.from({ length: 100 }, (_, index) => ({ id: `ig-source-${index}`, url: `https://www.instagram.com/reel/Source${index}/` }));
+  value.items = value.sourcePosts.flatMap((post, index) => Array.from({ length: 4 }, (_, unit) => ({
+    ...structuredClone(template), id: `garment-${index}-${unit + 1}`,
+    source: { sourcePostIds: [post.id], sourceUnitIds: [`${post.id}:${unit + 1}`] },
+    media: [{ kind: 'instagram-reel', sourcePostId: post.id, url: post.url }]
+  })));
+  value.analysis.productCount = value.items.length;
+  return value;
+}
 async function fixture(t) {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'rd-intake-plan-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -51,6 +62,41 @@ test('pending analysis, unknown batch states, raw items and oversized plans are 
   for (const update of [value => { value.analysis.status = 'pending'; }, value => { value.status = 'unknown'; }, value => { value.items[0].state = 'needs-analysis'; }, value => { value.items = Array(101).fill(value.items[0]); }]) {
     const value = batch(); update(value); assert.throws(() => buildIntakePlan(value));
   }
+});
+test('paired worker can project four distinct garments from each of 100 posts without collapsing source units', () => {
+  const value = multiGarmentProfile();
+  assert.throws(() => buildIntakePlan(value), /1–100/);
+  const plan = buildIntakePlan(value, { shopSlug: 'paired-shop', maxProducts: 400 });
+  assert.equal(plan.requests.length, 400); assert.equal(plan.provenance.length, 400);
+  assert.equal(new Set(plan.requests.map(request => request.requestId)).size, 400);
+  assert.equal(new Set(plan.requests.map(request => request.source.unitKey)).size, 400);
+  assert.equal(new Set(plan.requests.map(request => request.source.url)).size, 100);
+  for (let post = 0; post < 100; post++) {
+    const outfits = plan.provenance.slice(post * 4, post * 4 + 4);
+    assert.deepEqual(outfits.map(row => row.sourceUnitIds[0]), [1, 2, 3, 4].map(unit => `ig-source-${post}:${unit}`));
+  }
+  for (const request of plan.requests) {
+    assert.equal(request.draft.price, undefined); assert.equal(request.draft.fabric, undefined);
+    assert.equal(request.draft.factsConfirmed, undefined);
+  }
+  assert.deepEqual(buildIntakePlan(structuredClone(value), { shopSlug: 'paired-shop', maxProducts: 400 }), plan);
+});
+test('worker product and byte limits stay bounded; arbitrary product limits cannot expand the contract', () => {
+  const value = multiGarmentProfile();
+  value.items.push({ ...structuredClone(value.items[0]), id: 'garment-401' }); value.analysis.productCount = 401;
+  assert.throws(() => buildIntakePlan(value, { maxProducts: 400 }), /1–400/);
+  for (const maxProducts of [0, 101, 399, 401, Infinity, '400', null]) assert.throws(() => buildIntakePlan(batch(), { maxProducts }), /100 or 400/);
+  const oversized = multiGarmentProfile();
+  for (const item of oversized.items) { item.design.silhouette = '绣'.repeat(1200); item.design.embroidery = '绣'.repeat(1200); }
+  assert.throws(() => buildIntakePlan(oversized, { maxProducts: 400 }), /too large/);
+});
+test('CLI and file adapter do not expose the larger paired-worker limit', async t => {
+  const f = await fixture(t), larger = multiGarmentProfile();
+  larger.id = f.value.id;
+  await writeFile(path.join(f.directory, 'batch.json'), JSON.stringify(larger));
+  await assert.rejects(exportIntakePlan({ root: f.root, batchId: larger.id, outFile: f.outFile, maxProducts: 400 }), /1–100/);
+  await assert.rejects(main(['--batch', larger.id, '--out', f.outFile, '--max-products', '400'], { root: f.root, log: () => {} }), /Usage/);
+  await assert.rejects(stat(path.join(f.root, f.outFile)), /ENOENT/);
 });
 test('duplicate canonical identity and duplicate unit grouping fail instead of collapsing outfits', () => {
   const value = batch(); value.items.push(structuredClone(value.items[0])); value.analysis.productCount = 2;

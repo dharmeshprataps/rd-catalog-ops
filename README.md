@@ -33,7 +33,22 @@ This creates a private, versioned plan containing only allowed backend draft req
 
 `npm run build` builds the shared server/BFF/frontend application. It does not require an Instagram batch or build a separate website per seller. Reviewed sample media is optional and used only by the explicitly marked backend demo. `build:legacy` and static-export utilities are retained only for older offline review artifacts, not the production architecture.
 
-The seller release is prepared locally; public rollout remains subject to the pending approval to expand the existing read-only public site.
+The seller workspace is published at [the seller portal](https://rdai-prateek-chander-preview.magic-flame-0058.chatgpt.site/seller). The root catalogue remains a read-only sample; each seller's own published collection is served at `/s/SHOP-SLUG`.
+
+### Import directly from an Instagram profile
+
+In **Collection → Import from Instagram**, paste a public profile link or handle, choose a post limit (up to 100), and start the import. The backend records a private job, and the trusted Mac worker collects accessible posts, analyzes garment images with the existing ChatGPT login, groups matching products, and returns private drafts with original source references and available media. Review the drafts and confirm the selling details before publishing.
+
+The Mac worker connects outbound over HTTPS; it does not expose a Mac port or share Instagram cookies or ChatGPT credentials with sellers. Import requires operator approval for the shop, an online worker, and the existing Instagram and ChatGPT sessions. Instagram login challenges and rate limits are reported rather than bypassed. A completed import may contain fewer posts than requested. The import does not generate model images or publish products.
+
+Use the existing private `.env.bridge` for the site origin and bridge secret. Configure hosted `INSTAGRAM_ALLOWED_SHOPS` with the approved shop slugs; this is separate from `TRYON_ALLOWED_SHOPS`, so enabling import does not enable try-on.
+
+    npm run instagram:worker:check
+    npm run instagram:worker:start
+
+The worker is a foreground process. Keep the Mac awake and the worker running for hosted imports. Interrupted or uncertain account analysis is not repeated automatically; completed result transfers can be retried without running analysis again. The advanced JSON-plan import remains available for already analyzed batches.
+
+An operator can also prepare an approved shop before its first sign-in through the private bridge's `provision` command, then queue a test with `start`. The prepared shop is tied to a hash of the intended account email and receives its real owner only after Sites verifies that account at sign-in. A prepared shop cannot replace an account's existing shop or be reassigned after claiming. Operator commands require the private bridge credential and an explicitly approved shop slug; they are not seller or public browser endpoints.
 
 ## Mobile seller platform
 

@@ -3,6 +3,7 @@ import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
 import { handlePlatformRequest } from '../server/service.mjs';
 import { handleTryonRequest } from '../server/tryon-queue.mjs';
+import { handleInstagramImportRequest } from '../server/instagram-jobs.mjs';
 import { handleStorefrontRequest } from '../server/storefront-bff.mjs';
 import { demoCatalogue } from '../server/demo-catalogue.mjs';
 
@@ -32,6 +33,7 @@ const worker = {
       // These bounded standard Request handlers own their upload parsing. Do not
       // feed video multipart bodies through React's progressive-action parser.
       if (path.startsWith('/api/storefront/')) return handleStorefrontRequest(request, env, { demoCatalogue });
+      if (path.startsWith('/api/platform/instagram-imports')) return handleInstagramImportRequest(request, env);
       if (path.startsWith('/api/platform/tryon')) return handleTryonRequest(request, env);
       if (path.startsWith('/api/platform/')) return handlePlatformRequest(request, env);
       return handler.fetch(request, env, ctx);

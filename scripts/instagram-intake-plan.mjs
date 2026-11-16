@@ -43,10 +43,13 @@ function requestUuid(value) {
 }
 
 /** Pure projection: analyzed garment identities become backend requests, never storefront files or confirmed selling facts. */
-export function buildIntakePlan(batch, { shopSlug } = {}) {
+export function buildIntakePlan(batch, { shopSlug, maxProducts = 100 } = {}) {
+  // The paired profile worker can collect up to four garment units per post.
+  // Public file imports retain their existing 100-product / 1 MiB contract.
+  if (![100, 400].includes(maxProducts)) throw new Error('Use a bounded intake product limit of 100 or 400.');
   if (!batch || typeof batch !== 'object' || Array.isArray(batch) || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,100}$/.test(batch.id || '')) throw new Error('Invalid analyzed batch.');
   if (!COMPLETE_BATCH_STATES.has(batch.status) || batch.analysis?.status !== 'complete') throw new Error('Export only a completed analyzed batch; unknown or pending batch states are not supported.');
-  if (!Array.isArray(batch.items) || !batch.items.length || batch.items.length > 100) throw new Error('A plan requires 1–100 canonical analyzed products.');
+  if (!Array.isArray(batch.items) || !batch.items.length || batch.items.length > maxProducts) throw new Error(`A plan requires 1–${maxProducts} canonical analyzed products.`);
   if (batch.analysis.productCount !== undefined && batch.analysis.productCount !== batch.items.length) throw new Error('The analyzed product count does not match the canonical products.');
   if (shopSlug !== undefined && !/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/.test(shopSlug)) throw new Error('Invalid target shop slug.');
   if (batch.sourcePosts !== undefined && (!Array.isArray(batch.sourcePosts) || batch.sourcePosts.length > 100)) throw new Error('Invalid analyzed source posts.');
@@ -97,7 +100,7 @@ export function buildIntakePlan(batch, { shopSlug } = {}) {
     provenance.push({ requestId, itemId, sourcePostIds, sourceUnitIds, requiresOwnerReview: true, coverRequired: true });
   }
   const plan = { schema: 'rdai.instagram-intake-plan', version: 1, batchId: batch.id, ...(shopSlug ? { shopSlug } : {}), requiresOwnerReview: true, commercialFacts: 'unconfirmed', media: 'source-links-only; upload and review covers separately', requests, provenance };
-  if (Buffer.byteLength(JSON.stringify(plan)) > OUTPUT_LIMIT) throw new Error('The intake plan is too large.');
+  if (Buffer.byteLength(JSON.stringify(plan)) > (maxProducts === 400 ? 2 * OUTPUT_LIMIT : OUTPUT_LIMIT)) throw new Error('The intake plan is too large.');
   return plan;
 }
 

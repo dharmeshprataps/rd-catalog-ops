@@ -4,6 +4,8 @@ const API = '/api/platform';
 const productFields = ['title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category', 'reelUrl'];
 const shopFields = ['name', 'slug', 'instagramHandle', 'whatsappNumber', 'description'];
 const state = { user: null, shop: null, products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'upload', step: 'source', slugEdited: false, noticeTimer: null };
+const profileImport = { capability: null, job: null, loading: false, submitting: false, cancelling: false, pending: null, baseline: '', timer: null, controller: null, session: 0, refreshed: new Set() };
+const ACTIVE_PROFILE_STATES = new Set(['queued', 'collecting', 'analyzing', 'applying']);
 
 function setText(selector, value) { $(selector).textContent = String(value ?? ''); }
 function show(selector, visible = true) { $(selector).hidden = !visible; }
@@ -78,7 +80,7 @@ function editorDirty() { return Boolean(state.editor && JSON.stringify(editorVal
 function shopDirty() { return Boolean(state.shop && JSON.stringify(shopValues()) !== state.shopBaseline); }
 function currentDirty() {
   if (state.user && !state.shop) return ['name', 'slug', 'instagramHandle', 'whatsappNumber'].some((name) => formValue($('#create-shop-form'), name).trim());
-  return state.view === 'editor' ? editorDirty() : state.view === 'shop' ? shopDirty() : false;
+  return state.view === 'editor' ? editorDirty() : state.view === 'shop' ? shopDirty() : profileImportDirty();
 }
 function refreshDirty() { show('#unsaved-indicator', editorDirty()); }
 function canLeave() {
@@ -120,6 +122,7 @@ function navigate(view, { force = false } = {}) {
   $('#main').focus({ preventScroll: true });
 }
 async function start() {
+  stopProfileImportPolling();
   ['loading', 'error', 'signin', 'onboarding'].forEach((name) => show(`#${name}-screen`, name === 'loading'));
   show('#workspace', false);
   show('#bottom-nav', false);
@@ -148,6 +151,7 @@ function initializeWorkspace() {
   updateShopIdentity();
   navigate('collection', { force: true });
   loadProducts();
+  loadProfileImports();
 }
 function updateShopIdentity() {
   setText('#collection-eyebrow', state.shop.name || 'YOUR SHOP');
@@ -294,6 +298,174 @@ $$('[data-filter]').forEach((button) => button.addEventListener('click', () => {
 $('#product-search').addEventListener('input', (event) => { state.query = event.target.value.trim().toLocaleLowerCase(); renderProducts(); });
 $('#clear-search').addEventListener('click', () => { state.filter = 'all'; state.query = ''; $('#product-search').value = ''; renderProducts(); });
 $('#retry-products').addEventListener('click', loadProducts);
+
+function profileFormValues() {
+  return { profileUrl: $('#instagram-profile-url').value.trim(), limit: $('#instagram-profile-limit').value };
+}
+function profileImportDirty() {
+  return !$('#instagram-profile-panel').hidden && !profileImport.pending && !profileImport.submitting && JSON.stringify(profileFormValues()) !== profileImport.baseline;
+}
+function normalizedProfile(value) {
+  let text = value.trim();
+  if (/^@?[A-Za-z0-9._]{1,30}$/.test(text)) text = `https://www.instagram.com/${text.replace(/^@/, '')}/`;
+  let url;
+  try { url = new URL(text); } catch { throw new Error('Enter your Instagram profile link or @handle.'); }
+  const match = /^\/([A-Za-z0-9._]{1,30})\/?$/.exec(url.pathname);
+  if (url.protocol !== 'https:' || !['www.instagram.com', 'instagram.com'].includes(url.hostname) || url.port || url.username || url.password || !match || ['p', 'reel', 'reels', 'tv', 'explore', 'accounts', 'direct'].includes(match[1].toLowerCase())) throw new Error('Use an Instagram profile link, rather than a Reel, post or another website.');
+  return `https://www.instagram.com/${match[1].toLowerCase()}/`;
+}
+function stopProfileImportPolling() {
+  clearTimeout(profileImport.timer);
+  profileImport.timer = null;
+  profileImport.controller?.abort();
+  profileImport.controller = null;
+  profileImport.loading = false;
+  profileImport.session += 1;
+}
+function profileImportSignedOut() {
+  stopProfileImportPolling();
+  state.user = null; state.shop = null;
+  profileImport.job = null; profileImport.capability = null; profileImport.pending = null;
+  show('#workspace', false); show('#bottom-nav', false); show('#account-name', false); show('#signin-screen');
+  notice('Sign in again to view your shop and import progress.');
+}
+function renderProfileImport() {
+  const job = profileImport.job;
+  const active = ACTIVE_PROFILE_STATES.has(job?.status);
+  const locked = profileImport.submitting || active || Boolean(profileImport.pending);
+  setText('#open-instagram-import', active ? 'View Instagram import ↗' : 'Import from Instagram ↗');
+  $('#instagram-profile-url').disabled = locked;
+  $('#instagram-profile-limit').disabled = locked;
+  $('#start-instagram-profile').disabled = profileImport.submitting || active || !profileImport.capability?.available;
+  setText('#start-instagram-profile', profileImport.submitting ? 'Sending import request…' : active ? 'Import in progress' : profileImport.pending ? 'Retry same import request' : 'Prepare private drafts');
+  $('#refresh-instagram-status').disabled = profileImport.loading;
+  setText('#instagram-worker-status', profileImport.capability?.reason || (profileImport.loading ? 'Checking import availability…' : 'The import connection could not be checked. Try again.'));
+  show('#instagram-job-panel', Boolean(job));
+  if (!job) return;
+  const labels = { queued: 'Queued', collecting: 'Collecting posts', analyzing: 'Analyzing garments', applying: 'Saving drafts', completed: 'Ready to review', failed: 'Stopped', cancelled: 'Cancelled' };
+  setText('#instagram-job-state', labels[job.status] || 'Checking status');
+  setText('#instagram-job-profile', `@${job.profileHandle || ''} · up to ${job.limit} posts`);
+  setText('#instagram-job-message', job.message || (active ? 'Your import is in progress. Products stay private.' : 'Review your collection before publishing.'));
+  const count = (key) => Number.isSafeInteger(job[key]) && job[key] >= 0 ? job[key] : 0;
+  const collected = count('collected'), analyzed = count('analyzed'), created = count('created'), reused = count('reused'), total = count('total');
+  setText('#instagram-job-counts', `${collected} posts collected · ${analyzed} analyzed · ${created} private drafts created · ${reused} existing products kept`);
+  const progress = $('#instagram-job-progress');
+  if (job.status === 'completed') { progress.max = 1; progress.value = 1; }
+  else if (job.status === 'applying' && total) { progress.max = total; progress.value = Math.min(total, created + reused); }
+  else if (job.status === 'analyzing' && collected) { progress.max = collected; progress.value = Math.min(collected, analyzed); }
+  else progress.removeAttribute('value');
+  show('#instagram-job-progress', active || job.status === 'completed');
+  formError('#instagram-job-error', typeof job.error === 'string' ? job.error : '');
+  show('#cancel-instagram-job', active && job.status !== 'applying');
+  $('#cancel-instagram-job').disabled = profileImport.cancelling;
+  setText('#cancel-instagram-job', profileImport.cancelling ? 'Cancelling…' : 'Cancel import');
+  show('#review-instagram-drafts', created + reused > 0 || job.status === 'completed');
+}
+function rememberProfileJob(job) {
+  if (!job || typeof job.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(job.id) || !['queued', 'collecting', 'analyzing', 'applying', 'completed', 'failed', 'cancelled'].includes(job.status)) throw new Error('The server returned an invalid import status. Check the connection again.');
+  profileImport.job = job;
+  if (!ACTIVE_PROFILE_STATES.has(job.status) && !profileImport.refreshed.has(job.id)) {
+    profileImport.refreshed.add(job.id);
+    loadProducts();
+  }
+}
+function scheduleProfileImportPoll() {
+  clearTimeout(profileImport.timer);
+  if (state.user && state.shop && !document.hidden && ACTIVE_PROFILE_STATES.has(profileImport.job?.status)) profileImport.timer = setTimeout(loadProfileImports, 4000);
+}
+async function loadProfileImports() {
+  if (!state.user || !state.shop || profileImport.loading) return;
+  clearTimeout(profileImport.timer);
+  const session = profileImport.session;
+  const controller = new AbortController();
+  profileImport.controller = controller;
+  profileImport.loading = true; renderProfileImport();
+  try {
+    const data = await api('/instagram-imports', { signal: controller.signal });
+    if (session !== profileImport.session) return;
+    if (!Array.isArray(data.jobs) || typeof data.capability?.available !== 'boolean' || typeof data.capability?.reason !== 'string') throw new Error('The import connection returned an invalid response.');
+    profileImport.capability = data.capability;
+    const selected = data.jobs.find((job) => ACTIVE_PROFILE_STATES.has(job.status)) || data.jobs[0];
+    if (selected) rememberProfileJob(selected);
+    formError('#instagram-profile-error');
+    if (profileImport.pending && selected && selected.profileUrl === profileImport.pending.profileUrl && selected.limit === profileImport.pending.limit) profileImport.pending = null;
+  } catch (error) {
+    if (error.name === 'AbortError' || session !== profileImport.session) return;
+    if (error.status === 401) { profileImportSignedOut(); return; }
+    profileImport.capability = null;
+    formError('#instagram-profile-error', `${error.message} No new import was started.`);
+  } finally {
+    if (session === profileImport.session) {
+      profileImport.loading = false; profileImport.controller = null;
+      renderProfileImport(); scheduleProfileImportPoll();
+    }
+  }
+}
+$('#open-instagram-import').addEventListener('click', () => {
+  if (!canLeave()) return;
+  show('#instagram-profile-panel');
+  $('#open-instagram-import').setAttribute('aria-expanded', 'true');
+  if (!$('#instagram-profile-url').value && state.shop?.instagramHandle) $('#instagram-profile-url').value = `@${state.shop.instagramHandle}`;
+  profileImport.baseline = JSON.stringify(profileFormValues());
+  loadProfileImports();
+  $('#instagram-profile-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
+  $('#instagram-profile-url').focus({ preventScroll: true });
+});
+$('#close-instagram-import').addEventListener('click', () => {
+  if (profileImportDirty() && !window.confirm('Close without starting this import?')) return;
+  show('#instagram-profile-panel', false); $('#open-instagram-import').setAttribute('aria-expanded', 'false');
+  $('#open-instagram-import').focus();
+});
+$('#refresh-instagram-status').addEventListener('click', loadProfileImports);
+$('#instagram-profile-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (profileImport.submitting || ACTIVE_PROFILE_STATES.has(profileImport.job?.status)) return;
+  formError('#instagram-profile-error');
+  try {
+    if (!profileImport.capability?.available) throw new Error(profileImport.capability?.reason || 'Check the import connection before starting.');
+    if (!profileImport.pending) {
+      const profileUrl = normalizedProfile($('#instagram-profile-url').value);
+      const limit = Number($('#instagram-profile-limit').value);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Choose a whole number of posts between 1 and 100.');
+      profileImport.pending = { profileUrl, limit, requestId: crypto.randomUUID() };
+    }
+    const session = profileImport.session;
+    profileImport.submitting = true; renderProfileImport();
+    const data = await api('/instagram-imports', { method: 'POST', body: JSON.stringify(profileImport.pending) });
+    if (session !== profileImport.session) return;
+    rememberProfileJob(data.job);
+    profileImport.pending = null;
+    profileImport.baseline = JSON.stringify(profileFormValues());
+  } catch (error) {
+    if (error.status === 401) { profileImportSignedOut(); return; }
+    if (error.status >= 400 && error.status < 500) profileImport.pending = null;
+    formError('#instagram-profile-error', profileImport.pending ? `${error.message} Retry to recover the same import request; a second job will not be requested.` : error.message);
+  } finally { profileImport.submitting = false; renderProfileImport(); scheduleProfileImportPoll(); }
+});
+$('#cancel-instagram-job').addEventListener('click', async () => {
+  const job = profileImport.job;
+  if (!job || profileImport.cancelling || !ACTIVE_PROFILE_STATES.has(job.status) || job.status === 'applying') return;
+  profileImport.cancelling = true; renderProfileImport();
+  try {
+    const data = await api(`/instagram-imports/${encodeURIComponent(job.id)}/cancel`, { method: 'POST', body: '{}' });
+    rememberProfileJob(data.job); formError('#instagram-profile-error');
+  } catch (error) {
+    if (error.status === 401) { profileImportSignedOut(); return; }
+    formError('#instagram-profile-error', error.message);
+  } finally { profileImport.cancelling = false; renderProfileImport(); scheduleProfileImportPoll(); }
+});
+$('#review-instagram-drafts').addEventListener('click', async () => {
+  if (!canLeave()) return;
+  state.filter = 'draft'; state.query = ''; $('#product-search').value = '';
+  profileImport.baseline = JSON.stringify(profileFormValues());
+  navigate('collection', { force: true }); await loadProducts();
+  $('#product-grid').scrollIntoView({ block: 'start', behavior: 'smooth' });
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopProfileImportPolling();
+  else if (state.user && state.shop) loadProfileImports();
+});
+window.addEventListener('pagehide', stopProfileImportPolling);
 
 function onlyKeys(value, allowed, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !allowed.includes(key))) throw new Error(`The plan contains an unsupported ${label}.`);

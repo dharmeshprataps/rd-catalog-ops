@@ -47,3 +47,27 @@ export const catalogIntakeRequests = sqliteTable('catalog_intake_requests', {
   shopId: text('shop_id').notNull().references(() => shops.id), requestId: text('request_id').notNull(),
   payloadHash: text('payload_hash').notNull(), sourceId: text('source_id').notNull().references(() => catalogSources.id), createdAt: text('created_at').notNull(),
 }, table => [primaryKey({columns:[table.shopId,table.requestId]})]);
+
+export const instagramImportJobs = sqliteTable('instagram_import_jobs', {
+  id: text('id').primaryKey(), shopId: text('shop_id').notNull().references(() => shops.id),
+  userId: text('user_id').notNull(), requestId: text('request_id').notNull(), inputHash: text('input_hash').notNull(),
+  profileUrl: text('profile_url').notNull(), profileHandle: text('profile_handle').notNull(), postLimit: integer('post_limit').notNull(),
+  status: text('status').notNull(), claimToken: text('claim_token'),
+  collected: integer('collected').notNull().default(0), analyzed: integer('analyzed').notNull().default(0),
+  total: integer('total').notNull().default(0), createdCount: integer('created_count').notNull().default(0), reusedCount: integer('reused_count').notNull().default(0),
+  nextIndex: integer('next_index').notNull().default(0), resultHash: text('result_hash'), applyLock: text('apply_lock'), applyLockAt: integer('apply_lock_at'),
+  error: text('error'), createdAt: integer('created_at').notNull(), updatedAt: integer('updated_at').notNull(),
+}, table => [uniqueIndex('instagram_request_idx').on(table.userId,table.requestId), index('instagram_queue_idx').on(table.status,table.createdAt),index('instagram_shop_idx').on(table.shopId,table.createdAt)]);
+export const instagramImportAssets = sqliteTable('instagram_import_assets', {
+  id: text('id').primaryKey(), jobId: text('job_id').notNull().references(() => instagramImportJobs.id),
+  assetKey: text('asset_key').notNull(), mediaId: text('media_id').notNull().references(() => media.id),
+  contentHash: text('content_hash').notNull(), ready: integer('ready').notNull().default(0), createdAt: integer('created_at').notNull(),
+}, table => [uniqueIndex('instagram_asset_key_idx').on(table.jobId,table.assetKey),index('instagram_assets_job_idx').on(table.jobId)]);
+
+export const sellerBootstraps = sqliteTable('seller_bootstraps', {
+  shopId: text('shop_id').primaryKey().references(() => shops.id),
+  ownerEmailHash: text('owner_email_hash').notNull().unique(),
+  placeholderOwnerId: text('placeholder_owner_id').notNull().unique(),
+  configHash: text('config_hash').notNull(), claimedUserId: text('claimed_user_id'),
+  createdAt: text('created_at').notNull(), claimedAt: text('claimed_at'),
+});

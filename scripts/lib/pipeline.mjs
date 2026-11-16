@@ -168,7 +168,10 @@ function productFromGroup(group, unitMap, postMap, previousItems) {
 export function createPipelineService({ root, runner = runCommand, importer = importInstagramProfile, codexBin = "codex", runtimeRoot = DEFAULT_INSTAGRAM_RUNTIME } = {}) {
   if (!root) throw new Error("Pipeline root is required.");
   const jobsRoot = path.join(root, "workspace", "pipeline", "jobs");
-  const jobs = new Map(), pending = new Map();
+  const jobs = new Map(), pending = new Map(), controllers = new Map();
+  const checkCancelled = (job) => {
+    if (controllers.get(job.id)?.signal.aborted) throw new Error('Pipeline cancelled. Completed checkpoints remain private.');
+  };
   let capabilityCache = null;
   const ready = (async () => {
     await mkdir(jobsRoot, { recursive: true });
@@ -181,7 +184,7 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     }
   })();
   const saveJob = async (job) => { job.updatedAt = now(); jobs.set(job.id, job); await writeJson(path.join(jobsRoot, `${job.id}.json`), job); };
-  const progressFor = (job) => async (progress) => { job.progress = progress; await saveJob(job); };
+  const progressFor = (job) => async (progress) => { checkCancelled(job); job.progress = progress; await saveJob(job); };
   async function capabilities() {
     if (capabilityCache && Date.now() - capabilityCache.at < 20_000) return capabilityCache.value;
     const [login, runtime, session] = await Promise.allSettled([
@@ -194,7 +197,8 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     const value = { maxPosts: 100, importOrder: "profile-display-order", instagram: { available: runtime.status === "fulfilled" && session.status === "fulfilled", message: runtime.status !== "fulfilled" ? "Install the existing InstagramMediaQueue runtime." : session.status !== "fulfilled" ? "Sign into the existing Instagram session first." : "Uses the local signed-in Instagram session in the background." }, codex: { available: Boolean(result), authenticated: loggedIn, loginMethod: loggedIn ? "ChatGPT" : null, message: loggedIn ? "Uses your existing ChatGPT Codex login; no OpenAI API key required." : "Run codex login and sign in with ChatGPT, then retry." } };
     capabilityCache = { at: Date.now(), value }; return value;
   }
-  async function runStructured({ prompt, images = [], schemaName, cacheDirectory, cacheKey, validate }) {
+  async function runStructured({ prompt, images = [], schemaName, cacheDirectory, cacheKey, validate, signal }) {
+    if (signal?.aborted) throw new Error('Pipeline cancelled before analysis.');
     const schemaFile = path.join(SCHEMA_ROOT, `${schemaName}.json`), schema = await readJson(schemaFile);
     const cacheFile = path.join(cacheDirectory, `${cacheKey}.json`);
     const cached = await readJson(cacheFile, null);
@@ -209,7 +213,8 @@ export function createPipelineService({ root, runner = runCommand, importer = im
       for (const image of images) args.push("--image", image);
       args.push("-");
       const environment = { ...process.env }; delete environment.OPENAI_API_KEY; delete environment.CODEX_API_KEY;
-      const result = await runner(codexBin, args, { cwd: scratch, input: prompt, timeoutMs: 10 * 60_000, env: environment });
+      const result = await runner(codexBin, args, { cwd: scratch, input: prompt, timeoutMs: 10 * 60_000, env: environment, signal });
+      if (signal?.aborted) throw new Error('Pipeline cancelled during analysis.');
       if (result.code !== 0) {
         const log = `${result.stderr || ""} ${result.stdout || ""}`;
         if (/rate limit|usage limit|quota|limit reached/i.test(log)) throw new Error("Your ChatGPT/Codex usage limit was reached. Saved analysis checkpoints will resume after your limit resets.");
@@ -221,6 +226,8 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     } finally { await rm(scratch, { recursive: true, force: true }); }
   }
   async function analyze(job) {
+    checkCancelled(job);
+    const signal = controllers.get(job.id)?.signal;
     const capability = await capabilities();
     if (!capability.codex.authenticated) throw new Error(capability.codex.message);
     const batchFile = path.join(root, "workspace", "batches", job.batchId, "batch.json");
@@ -241,7 +248,7 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     const progress = progressFor(job), observations = [], chunks = observationChunks(captured);
     for (const [index, posts] of chunks.entries()) {
       await progress({ phase: "observing", completed: observations.length, total: captured.length, message: `ChatGPT is inspecting garment construction and motifs (${index + 1}/${chunks.length}).` });
-      const result = await runStructured({ prompt: observationPrompt(posts), images: posts.flatMap((post) => post.images.map((image) => mediaPath(root, job.batchId, image.filename))), schemaName: "post-observations", cacheDirectory, cacheKey: `observations-${index}`, validate: (value) => validateObservations(value, posts) });
+      const result = await runStructured({ signal, prompt: observationPrompt(posts), images: posts.flatMap((post) => post.images.map((image) => mediaPath(root, job.batchId, image.filename))), schemaName: "post-observations", cacheDirectory, cacheKey: `observations-${index}`, validate: (value) => validateObservations(value, posts) });
       validateObservations(result, posts); observations.push(...result.observations);
     }
     const postMap = new Map(sources.map((post) => [post.id, post])), units = observations.flatMap((observation) => observation.units.map((unit) => ({ unitId: unit.unitId, sourcePostId: observation.sourcePostId, representativeImageIndex: unit.representativeImageIndex, design: unit })));
@@ -249,13 +256,13 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     let groups = [];
     if (units.length) {
       await progress({ phase: "candidates", completed: captured.length, total: captured.length, message: "Comparing garment observations across all posts to locate potential duplicate products." });
-      const candidateResult = units.length === 1 ? { candidates: [{ unitIds: [units[0].unitId], reason: "Only one garment unit." }] } : await runStructured({ prompt: candidatePrompt(units), schemaName: "product-candidates", cacheDirectory, cacheKey: "candidates", validate: (value) => validateCoverage(value.candidates, units.map((unit) => unit.unitId)) });
+      const candidateResult = units.length === 1 ? { candidates: [{ unitIds: [units[0].unitId], reason: "Only one garment unit." }] } : await runStructured({ signal, prompt: candidatePrompt(units), schemaName: "product-candidates", cacheDirectory, cacheKey: "candidates", validate: (value) => validateCoverage(value.candidates, units.map((unit) => unit.unitId)) });
       validateCoverage(candidateResult.candidates, units.map((unit) => unit.unitId));
       for (const [index, candidate] of candidateResult.candidates.entries()) {
         const members = candidate.unitIds.map((id) => unitMap.get(id));
         await progress({ phase: "grouping", completed: index, total: candidateResult.candidates.length, message: `Verifying product matches against source images (${index + 1}/${candidateResult.candidates.length}).` });
         if (members.length === 1) { groups.push({ unitIds: candidate.unitIds, title: members[0].design.title, representativeUnitId: candidate.unitIds[0], confidence: members[0].design.confidence, evidence: "Single product from visual source analysis; no uncertain cross-post merge was made." }); continue; }
-        const result = await runStructured({ prompt: groupingPrompt(members), images: members.map((unit) => mediaPath(root, job.batchId, postMap.get(unit.sourcePostId).images[unit.representativeImageIndex].filename)), schemaName: "product-groups", cacheDirectory, cacheKey: `groups-${index}`, validate: (value) => {
+        const result = await runStructured({ signal, prompt: groupingPrompt(members), images: members.map((unit) => mediaPath(root, job.batchId, postMap.get(unit.sourcePostId).images[unit.representativeImageIndex].filename)), schemaName: "product-groups", cacheDirectory, cacheKey: `groups-${index}`, validate: (value) => {
           validateCoverage(value.groups, candidate.unitIds);
           if (value.groups.some((group) => !group.unitIds.includes(group.representativeUnitId))) throw new Error("Analysis chose a representative outside its product group.");
         } });
@@ -280,6 +287,7 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     latest.excludedPosts = excludedPosts;
     latest.analysis = { status: "complete", provider: "codex-chatgpt-account", completedAt: now(), fingerprint, sourceCount: sources.length, analyzedCount: captured.length, productCount: products.length, excludedCount: excludedPosts.length, observations, groupingMethod: "Detailed image observation, global candidate retrieval, image-verified product merges; uncertain matches remain separate." };
     latest.status = "review-required";
+    checkCancelled(job);
     await writeJson(batchFile, latest);
     await progress({ phase: "complete", completed: sources.length, total: sources.length, message: `Organised ${captured.length} inspected posts into ${products.length} products; ${excludedPosts.length} posts excluded with reasons.` });
     return { batchId: job.batchId, sourceCount: sources.length, productCount: products.length, excludedCount: excludedPosts.length };
@@ -289,11 +297,13 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     const existing = [...jobs.values()].find((job) => ACTIVE.has(job.status) && (job.batchId === parameters.batchId || (["import", "run"].includes(type) && ["import", "run"].includes(job.type))));
     if (existing) return clone(existing);
     const job = { id: randomUUID(), type, status: "queued", batchId: parameters.batchId, createdAt: now(), updatedAt: now(), progress: { phase: "queued", completed: 0, total: 0, message: "Waiting to start." }, parameters, error: null, result: null };
+    controllers.set(job.id, new AbortController());
     jobs.set(job.id, job); await saveJob(job);
     const task = (async () => {
       job.status = "running"; await saveJob(job);
-      try { job.result = await execute(job); job.status = "complete"; }
-      catch (error) { job.status = "failed"; job.error = safeError(error); }
+      try { checkCancelled(job); job.result = await execute(job); checkCancelled(job); job.status = "complete"; }
+      catch (error) { job.status = controllers.get(job.id)?.signal.aborted ? "cancelled" : "failed"; job.error = safeError(error); }
+      finally { controllers.delete(job.id); }
       await saveJob(job); return clone(job);
     })();
     pending.set(job.id, task); task.finally(() => pending.delete(job.id)).catch(() => {});
@@ -304,7 +314,7 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Post limit must be an integer from 1 to 100.");
     batchId = validBatchId(batchId || `${handle}-${new Date().toISOString().slice(0, 10)}`);
     return start("run", { profileUrl: `https://www.instagram.com/${handle}/`, limit, batchId }, async (job) => {
-      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 45 * 60_000);
+      const controller = controllers.get(job.id), timer = setTimeout(() => controller.abort(), 45 * 60_000);
       let imported;
       try { imported = await importer({ root, profileUrl, limit, batchId, runtimeRoot, signal: controller.signal, onProgress: progressFor(job) }); } finally { clearTimeout(timer); }
       if (controller.signal.aborted) throw new Error("Pipeline interrupted before analysis. Saved source posts can be resumed.");
@@ -320,13 +330,14 @@ export function createPipelineService({ root, runner = runCommand, importer = im
     async listJobs() { await ready; return [...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(clone); },
     async getJob(id) { await ready; const job = jobs.get(id); if (!job) throw new Error("Pipeline job not found."); return clone(job); },
     async waitForJob(id) { await ready; if (pending.has(id)) return pending.get(id); const job = jobs.get(id); if (!job) throw new Error("Pipeline job not found."); return clone(job); },
+    async cancelJob(id) { await ready; const job = jobs.get(id); if (!job) throw new Error('Pipeline job not found.'); controllers.get(id)?.abort(); if (pending.has(id)) await pending.get(id); return clone(jobs.get(id)); },
     async startImport({ profileUrl, limit = 100, batchId, autoAnalyze = false } = {}) {
       if (autoAnalyze) return startRun({ profileUrl, limit, batchId });
       const handle = profileHandle(profileUrl);
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Post limit must be an integer from 1 to 100.");
       batchId = validBatchId(batchId || `${handle}-${new Date().toISOString().slice(0, 10)}`);
       return start("import", { profileUrl: `https://www.instagram.com/${handle}/`, limit, batchId }, async (job) => {
-        const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 45 * 60_000);
+        const controller = controllers.get(job.id), timer = setTimeout(() => controller.abort(), 45 * 60_000);
         try { return await importer({ root, profileUrl, limit, batchId, runtimeRoot, signal: controller.signal, onProgress: progressFor(job) }); } finally { clearTimeout(timer); }
       });
     },
