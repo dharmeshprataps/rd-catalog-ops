@@ -1,7 +1,8 @@
 /** Parameterized D1 persistence. Migrations are applied by the host, never at request time. */
+import { storedProductGallery } from './product-gallery.mjs';
 export class RepositoryConflict extends Error {}
 const shopFields = ['id','owner_user_id','slug','name','instagram_handle','whatsapp_number','description','created_at','updated_at'];
-const productFields = ['id','shop_id','title','description','price','sizes_json','fabric','work','availability','colour','category','reel_url','photo_media_id','video_media_id','status','facts_confirmed','version','created_at','updated_at'];
+const productFields = ['id','shop_id','title','description','price','sizes_json','fabric','work','availability','colour','category','reel_url','photo_media_id','video_media_id','photo_media_ids_json','reels_json','status','facts_confirmed','version','created_at','updated_at'];
 const mediaFields = ['id','shop_id','object_key','mime_type','byte_size','kind','created_at'];
 const sourceFields = ['id','shop_id','source_kind','source_key','source_url','product_id','request_id','payload_hash','created_at'];
 const copy = (value) => value ? structuredClone(value) : null;
@@ -63,8 +64,10 @@ export function createD1Repository(db) {
       return {kind:savedSource.id===source.id?'created':'replayed',source:savedSource,product:savedProduct};
     },
     getMedia: (id) => first('SELECT * FROM media WHERE id = ?', [id]),
+    listMedia: (shopId) => all('SELECT * FROM media WHERE shop_id = ?', [shopId]),
+    getMediaMany: (ids) => {const unique=[...new Set(ids)];if(!unique.length)return Promise.resolve([]);if(unique.length>36)throw new Error('Gallery media limit exceeded');return all(`SELECT * FROM media WHERE id IN (${unique.map(()=>'?').join(',')})`,unique);},
     async isMediaPublished(id) {
-      return Boolean(await first("SELECT id FROM products WHERE status = 'published' AND (photo_media_id = ? OR video_media_id = ?) LIMIT 1", [id,id]));
+      return Boolean(await first("SELECT m.id FROM media m JOIN products p ON p.shop_id=m.shop_id WHERE m.id=? AND p.status='published' AND (p.photo_media_id=m.id OR p.video_media_id=m.id OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(p.photo_media_ids_json) THEN p.photo_media_ids_json ELSE '[]' END) photo WHERE photo.type='text' AND photo.value=m.id) OR EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(p.reels_json) THEN p.reels_json ELSE '[]' END) reel WHERE CASE WHEN reel.type='object' THEN json_extract(reel.value,'$.mediaId') ELSE NULL END=m.id)) LIMIT 1", [id]));
     },
     async reserveUpload(media, windowStart) {
       // D1 batches are transactional; the conditional insert and rate increment cannot race.
@@ -124,7 +127,9 @@ export function createMemoryRepository(seed = {}) {
       return {kind:'created',source:copy(source),product:copy(product)};
     },
     async getMedia(id) { return copy(media.get(id)); },
-    async isMediaPublished(id) { return [...products.values()].some((item) => item.status === 'published' && (item.photo_media_id === id || item.video_media_id === id)); },
+    async listMedia(shopId) { return [...media.values()].filter(item=>item.shop_id===shopId).map(copy); },
+    async getMediaMany(ids) { return [...new Set(ids)].map(id=>copy(media.get(id))).filter(Boolean); },
+    async isMediaPublished(id) { const file=media.get(id);return !!file&&[...products.values()].some((item) => {if(item.status!=='published'||item.shop_id!==file.shop_id)return false;const gallery=storedProductGallery(item);return gallery.photoMediaIds.includes(id)||gallery.reels.some(entry=>entry.mediaId===id);}); },
     async reserveUpload(item, windowStart) {
       const items = [...media.values()].filter((entry) => entry.shop_id === item.shop_id);
       const key = `${item.shop_id}:${windowStart}`;

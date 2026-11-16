@@ -27,7 +27,7 @@ export async function exportShopperPreview({ root, batchId, outDir, videoValidat
     }
     const marker = JSON.parse(await readFile(path.join(outDir, '.preview-build.json'), 'utf8').catch(() => 'null'));
     if (marker?.version !== 1 || marker.batchId !== batchId) throw new Error('Refusing to overwrite an unrelated preview output.');
-    if (existing.some((name) => !['index.html', 'styles.css', 'app.js', 'catalogue.json', 'media', '.preview-build.json'].includes(name))) throw new Error('Unexpected files in preview output; choose a clean directory.');
+    if (existing.some((name) => !['index.html', 'styles.css', 'app.js', 'contract.js', 'metrics.js', 'catalogue.json', 'media', '.preview-build.json'].includes(name))) throw new Error('Unexpected files in preview output; choose a clean directory.');
   }
   const batchDirectory = path.join(root, 'workspace', 'batches', batchId);
   if (await realpath(batchDirectory) !== batchDirectory) throw new Error('Collection directories must not be symlinked.');
@@ -100,7 +100,7 @@ export async function exportShopperPreview({ root, batchId, outDir, videoValidat
     const entry = await lstat(path.join(outputMedia, filename));
     if (!entry.isFile() || entry.isSymbolicLink()) throw new Error('Preview asset output must be a regular file without symlinks.');
   }
-  for (const filename of ['index.html', 'app.js', 'styles.css']) await copyFile(path.join(root, 'preview', filename), path.join(outDir, filename));
+  for (const filename of ['index.html', 'app.js', 'styles.css', 'contract.js', 'metrics.js']) await copyFile(path.join(root, 'preview', filename), path.join(outDir, filename));
   for (const [filename, asset] of assets) await copyFile(asset.file, path.join(outputMedia, filename));
   await writeFile(path.join(outDir, 'catalogue.json'), JSON.stringify(publicData, null, 2).replace(/</g, '\\u003c') + '\n');
   await writeFile(path.join(outDir, '.preview-build.json'), JSON.stringify({ version: 1, batchId }) + '\n');

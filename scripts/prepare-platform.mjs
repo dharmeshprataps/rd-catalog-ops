@@ -7,10 +7,10 @@ const hosted = path.join(root, 'platform/hosted');
 const publicRoot = path.join(hosted, 'public');
 await mkdir(path.join(publicRoot, 'seller'), { recursive: true });
 await mkdir(path.join(hosted, 'server'), { recursive: true });
-for (const name of ['app.js', 'styles.css', 'index.html', 'contract.js']) {
+for (const name of ['app.js', 'styles.css', 'index.html', 'contract.js', 'metrics.js']) {
   await cp(path.join(root, 'preview', name), path.join(publicRoot, name));
 }
-for (const name of ['app.js', 'styles.css', 'index.html']) {
+for (const name of ['app.js', 'styles.css', 'index.html', 'insights.js', 'insights.css']) {
   await cp(path.join(root, 'platform/seller', name), path.join(publicRoot, 'seller', name));
 }
 for (const name of await readdir(path.join(root, 'platform/backend'))) {

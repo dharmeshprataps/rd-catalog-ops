@@ -1,9 +1,11 @@
+import { openSellerInsights, closeSellerInsights } from './insights.js';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const API = '/api/platform';
-const productFields = ['title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category', 'reelUrl'];
+const productFields = ['title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category'];
 const shopFields = ['name', 'slug', 'instagramHandle', 'whatsappNumber', 'description'];
-const state = { user: null, shop: null, products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'upload', step: 'source', slugEdited: false, noticeTimer: null };
+const state = { user: null, shop: null, products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), uploadBatch: null, saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'photos', step: 'source', slugEdited: false, noticeTimer: null };
 const profileImport = { capability: null, job: null, loading: false, submitting: false, cancelling: false, pending: null, baseline: '', timer: null, controller: null, session: 0, refreshed: new Set() };
 const ACTIVE_PROFILE_STATES = new Set(['queued', 'collecting', 'analyzing', 'applying']);
 
@@ -47,26 +49,29 @@ function reelUrl(value) {
   try {
     const parsed = new URL(value.trim());
     if (parsed.protocol !== 'https:' || !['instagram.com', 'www.instagram.com'].includes(parsed.hostname) || parsed.port || parsed.username || parsed.password || !/^\/(?:reel|p|tv)\/[A-Za-z0-9_-]{5,64}\/?$/.test(parsed.pathname)) return '';
-    return parsed.href;
+    return `https://www.instagram.com${parsed.pathname.replace(/\/$/, '')}/`;
   } catch { return ''; }
 }
 function shopPath() { return `/s/${encodeURIComponent(state.shop.slug)}`; }
 function mediaOf(product, kind) {
+  if (kind === 'photo' && Array.isArray(product?.photos)) return product.photos.find(photo => photo.id === product.coverMediaId) || product.photos[0] || null;
+  if (kind === 'video' && Array.isArray(product?.reels)) return product.reels.find(reel => reel.media)?.media || null;
   const entry = product?.[`${kind}Media`];
   if (entry && typeof entry === 'object') return { ...entry, url: safeUrl(entry.url) };
   const url = safeUrl(product?.[`${kind}Url`]);
   return url ? { id: product[`${kind}MediaId`], url } : null;
 }
 function blankEditor() {
-  return { title: '', description: '', price: '', sizes: '', fabric: '', work: '', availability: '', colour: '', category: '', reelUrl: '', photoMediaId: null, videoMediaId: null, photoMedia: null, videoMedia: null, factsConfirmed: false, status: 'draft', intakeRequestId: crypto.randomUUID(), intakePayload: null, intake: null };
+  return { title: '', description: '', price: '', sizes: '', fabric: '', work: '', availability: '', colour: '', category: '', photos: [], reels: [], coverMediaId: null, reelUrl: '', photoMediaId: null, videoMediaId: null, photoMedia: null, videoMedia: null, factsConfirmed: false, status: 'draft', intakeRequestId: crypto.randomUUID(), intakePayload: null, intake: null };
 }
 function editorValues() {
   const form = $('#product-form');
   const value = {};
   productFields.forEach((key) => { value[key] = formValue(form, key).trim(); });
   value.factsConfirmed = $('#facts-confirmed').checked;
-  value.photoMediaId = state.editor?.photoMediaId || null;
-  value.videoMediaId = state.editor?.videoMediaId || null;
+  value.photoMediaIds = (state.editor?.photos || []).map(photo => photo.id);
+  value.reels = (state.editor?.reels || []).map(reel => ({ ...(reel.mediaId ? { mediaId: reel.mediaId } : {}), ...(reel.url ? { url: reel.url } : {}) }));
+  value.coverMediaId = state.editor?.coverMediaId || null;
   value.status = state.editor?.status || 'draft';
   return value;
 }
@@ -76,7 +81,7 @@ function shopValues(form = $('#shop-form')) {
   value.instagramHandle = value.instagramHandle.replace(/^@/, '');
   return value;
 }
-function editorDirty() { return Boolean(state.editor && JSON.stringify(editorValues()) !== state.editorBaseline); }
+function editorDirty() { return Boolean(state.editor && (JSON.stringify(editorValues()) !== state.editorBaseline || $('#reel-url').value.trim())); }
 function shopDirty() { return Boolean(state.shop && JSON.stringify(shopValues()) !== state.shopBaseline); }
 function currentDirty() {
   if (state.user && !state.shop) return ['name', 'slug', 'instagramHandle', 'whatsappNumber'].some((name) => formValue($('#create-shop-form'), name).trim());
@@ -86,42 +91,47 @@ function refreshDirty() { show('#unsaved-indicator', editorDirty()); }
 function canLeave() {
   if (state.importing) { notice('An import is in progress. Choose “Stop after this draft” before leaving.'); return false; }
   if (state.saving) { notice('Please wait for your changes to finish saving.'); return false; }
-  if (state.uploads.size && !window.confirm('A media upload is still in progress. Cancel it and leave this product?')) return false;
+  if ((state.uploads.size || state.uploadBatch) && !window.confirm('A media upload is still in progress. Cancel it and leave this product?')) return false;
   if (currentDirty() && !window.confirm('You have unsaved changes. Leave without saving them?')) return false;
+  if (state.uploadBatch) state.uploadBatch.stop = true;
   for (const upload of state.uploads.values()) upload.xhr.abort();
   return true;
 }
 function markEditorBaseline() { state.editorBaseline = JSON.stringify(editorValues()); refreshDirty(); }
 function updateBusy() {
-  const busy = state.saving || state.uploads.size > 0;
+  const busy = state.saving || state.uploads.size > 0 || Boolean(state.uploadBatch);
   ['#save-product', '#publish-product', '#availability-action', '#archive-product'].forEach((selector) => { $(selector).disabled = busy; });
-  $('#continue-details').disabled = state.saving || state.uploads.has('video');
+  $('#continue-details').disabled = busy;
   $('#save-shop').disabled = state.saving;
-  $('#video-file').disabled = state.saving || state.uploads.has('video');
-  $('#cover-file').disabled = state.saving || state.uploads.has('cover');
-  $('#remove-cover').disabled = state.saving || state.uploads.has('cover');
-  $('#remove-video').disabled = state.saving || state.uploads.has('video');
+  ['#photo-file', '#video-file', '#cover-file', '#add-gallery-reel', '#gallery-add-photos', '#gallery-add-videos', '#gallery-add-reel-link'].forEach(selector => { $(selector).disabled = busy; });
+  $$('label.upload-zone[role="button"]').forEach(label => label.setAttribute('aria-disabled', String(busy)));
+  $$('.gallery-actions button').forEach(button => { button.disabled = busy || button.dataset.boundary === 'true'; });
 }
 function navigate(view, { force = false } = {}) {
   if (view === state.view && view !== 'add') return;
   if (!force && !canLeave()) return;
   notice('');
+  if (view !== 'insights') closeSellerInsights();
   if (view === 'add') { openEditor(null, true); return; }
   if (view !== 'editor') {
     state.editor = null;
     $('#video-preview').pause();
+    $$('#reel-gallery video').forEach(video => video.pause());
+    if ($('#gallery-image-dialog').open) $('#gallery-image-dialog').close();
   }
   state.view = view;
-  ['collection', 'editor', 'shop'].forEach((name) => show(`#${name}-screen`, name === view));
+  ['collection', 'editor', 'shop', 'insights'].forEach((name) => show(`#${name}-screen`, name === view));
   $$('[data-view]').forEach((button) => {
     const active = button.dataset.view === view || (view === 'editor' && button.dataset.view === 'add');
     if (active) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
   if (view === 'shop') fillShop();
+  if (view === 'insights') openSellerInsights({ shopSlug: state.shop.slug });
   window.scrollTo({ top: 0, behavior: 'instant' });
   $('#main').focus({ preventScroll: true });
 }
 async function start() {
+  closeSellerInsights();
   stopProfileImportPolling();
   ['loading', 'error', 'signin', 'onboarding'].forEach((name) => show(`#${name}-screen`, name === 'loading'));
   show('#workspace', false);
@@ -323,6 +333,7 @@ function stopProfileImportPolling() {
   profileImport.session += 1;
 }
 function profileImportSignedOut() {
+  closeSellerInsights();
   stopProfileImportPolling();
   state.user = null; state.shop = null;
   profileImport.job = null; profileImport.capability = null; profileImport.pending = null;
@@ -560,12 +571,28 @@ $('#start-intake-import').addEventListener('click', async () => {
   finally { state.importing = false; renderImport(); }
 });
 
+function normalizeGallery(editor, product) {
+  const legacyPhoto = product ? mediaOf({ ...product, photos: undefined }, 'photo') : null;
+  const legacyVideo = product ? mediaOf({ ...product, reels: undefined }, 'video') : null;
+  editor.photos = (Array.isArray(product?.photos) ? product.photos : legacyPhoto ? [legacyPhoto] : []).filter(photo => photo?.id && safeUrl(photo.url)).map(photo => ({ ...photo, url: safeUrl(photo.url) }));
+  editor.reels = (Array.isArray(product?.reels) ? product.reels : legacyVideo || product?.reelUrl ? [{ ...(legacyVideo ? { mediaId: legacyVideo.id, media: legacyVideo } : {}), ...(product?.reelUrl ? { url: product.reelUrl } : {}) }] : []).map(reel => ({ ...(reel.mediaId || reel.media?.id ? { mediaId: reel.mediaId || reel.media.id } : {}), ...(reel.media ? { media: { ...reel.media, url: safeUrl(reel.media.url) } } : {}), ...(reel.url && reelUrl(reel.url) ? { url: reelUrl(reel.url) } : {}) }));
+  editor.coverMediaId = editor.photos.some(photo => photo.id === product?.coverMediaId) ? product.coverMediaId : editor.photos.some(photo => photo.id === product?.photoMediaId) ? product.photoMediaId : editor.photos[0]?.id || null;
+  syncPrimaryMedia(editor);
+}
+function syncPrimaryMedia(editor) {
+  editor.photoMedia = editor.photos.find(photo => photo.id === editor.coverMediaId) || editor.photos[0] || null;
+  editor.coverMediaId = editor.photoMedia?.id || null;
+  editor.photoMediaId = editor.coverMediaId;
+  editor.videoMedia = editor.reels.find(reel => reel.media)?.media || null;
+  editor.videoMediaId = editor.videoMedia?.id || null;
+  editor.reelUrl = editor.reels.find(reel => reel.url)?.url || '';
+}
 function openEditor(product, force = false) {
   if (!force && !canLeave()) return;
   const editor = { ...blankEditor(), ...product };
-  editor.photoMedia = mediaOf(editor, 'photo'); editor.videoMedia = mediaOf(editor, 'video');
+  normalizeGallery(editor, product);
   state.editor = editor;
-  state.sourceMode = editor.videoMediaId ? 'upload' : editor.reelUrl ? 'reel' : 'upload';
+  state.sourceMode = editor.photos.length ? 'photos' : editor.videoMediaId ? 'upload' : editor.reelUrl ? 'reel' : 'photos';
   const form = $('#product-form');
   productFields.forEach((key) => {
     let value = editor[key] ?? '';
@@ -576,11 +603,12 @@ function openEditor(product, force = false) {
     form.elements.namedItem(key).value = value;
   });
   $('#facts-confirmed').checked = Boolean(editor.factsConfirmed);
-  ['#product-error', '#source-error', '#cover-upload-error', '#video-upload-error'].forEach((selector) => formError(selector));
+  ['#product-error', '#source-error', '#gallery-upload-error'].forEach((selector) => formError(selector));
   $('#reload-product')?.remove();
   $('#review-existing-intake')?.remove();
   setText('#save-state', ''); setText('#cover-frame-note', '');
-  $('#video-file').value = ''; $('#cover-file').value = '';
+  $('#video-file').value = ''; $('#cover-file').value = ''; $('#photo-file').value = ''; $('#reel-url').value = '';
+  setText('#gallery-message', '');
   setText('#editor-eyebrow', editor.id ? editor.status === 'published' ? 'EDIT PRODUCT · LIVE IN YOUR SHOP' : editor.status === 'archived' ? 'EDIT PRODUCT · ARCHIVED' : 'EDIT PRODUCT · PRIVATE DRAFT' : 'NEW PRODUCT · PRIVATE DRAFT');
   setText('#editor-title', editor.id ? 'Every detail, just right.' : 'Start with the story.');
   setText('#save-product', editor.id && editor.status !== 'draft' ? 'Save changes' : 'Save private draft');
@@ -601,14 +629,17 @@ function openEditor(product, force = false) {
 }
 function selectSourceMode(mode) {
   state.sourceMode = mode;
+  $('#choose-photos').setAttribute('aria-pressed', String(mode === 'photos'));
   $('#choose-upload').setAttribute('aria-pressed', String(mode === 'upload'));
   $('#choose-reel').setAttribute('aria-pressed', String(mode === 'reel'));
   show('#video-input-panel', mode === 'upload');
+  show('#photo-input-panel', mode === 'photos');
   show('#reel-input-panel', mode === 'reel');
 }
 function setStep(step) {
   state.step = step;
   show('#source-step', step === 'source'); show('#details-step', step === 'details'); show('#editor-actions', step === 'details');
+  $(`#${step === 'source' ? 'source-step' : 'details-step'}`).after($('#gallery-panel'));
   ['source', 'details'].forEach((name) => { if (name === step) $(`#step-${name}-label`).setAttribute('aria-current', 'step'); else $(`#step-${name}-label`).removeAttribute('aria-current'); });
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
@@ -627,75 +658,155 @@ function renderProvenance() {
     $('#source-provenance-link').href = url;
     $('#source-provenance-link').textContent = 'View original Instagram source ↗';
   }
-  $('#reel-url').readOnly = Boolean(url);
+  $('#reel-url').readOnly = false;
+}
+function galleryChanged(message = '') {
+  syncPrimaryMedia(state.editor);
+  $('#facts-confirmed').checked = false;
+  formError('#product-error');
+  setText('#save-state', '');
+  if (message) setText('#gallery-message', message);
+  renderMedia(); refreshDirty();
+}
+function galleryButton(label, action, options = {}) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.className = options.primary ? 'gallery-cover-button' : 'gallery-control';
+  button.textContent = label;
+  if (options.aria) button.setAttribute('aria-label', options.aria);
+  if (options.boundary) button.dataset.boundary = 'true';
+  if (options.pressed !== undefined) button.setAttribute('aria-pressed', String(options.pressed));
+  button.addEventListener('click', action);
+  return button;
+}
+function moveGalleryItem(group, index, direction) {
+  const items = state.editor?.[group];
+  const destination = index + direction;
+  if (!items || destination < 0 || destination >= items.length || state.uploadBatch || state.saving) return;
+  [items[index], items[destination]] = [items[destination], items[index]];
+  galleryChanged(`${group === 'photos' ? 'Photo' : 'Video / Reel'} moved to position ${destination + 1}. Save to keep this order.`);
+  $(`[data-gallery-group="${group}"][data-gallery-index="${destination}"] .gallery-actions button`)?.focus({ preventScroll: true });
+}
+function removeGalleryItem(group, index) {
+  if (!state.editor || state.uploadBatch || state.saving) return;
+  const removed = state.editor[group].splice(index, 1)[0];
+  if (group === 'photos' && removed?.id === state.editor.coverMediaId) state.editor.coverMediaId = state.editor.photos[0]?.id || null;
+  galleryChanged('Item removed from this product gallery. Save to keep the change.');
+}
+function showPhotoPreview(photo, index) {
+  const dialog = $('#gallery-image-dialog');
+  $('#gallery-image-full').src = photo.url;
+  setText('#gallery-image-title', `Photo ${index + 1} preview`);
+  $('#gallery-image-full').alt = `${state.editor?.title || 'Product'} photo ${index + 1}`;
+  dialog.showModal();
+  $('#close-gallery-image').focus();
+}
+function renderGallery() {
+  const editor = state.editor;
+  if (!editor) return;
+  for (const video of $$('#reel-gallery video')) video.pause();
+  const photos = $('#photo-gallery'), reels = $('#reel-gallery');
+  photos.replaceChildren(); reels.replaceChildren();
+  setText('#gallery-count', `${editor.photos.length} photos · ${editor.reels.length} videos / Reels`);
+  show('#gallery-empty', !editor.photos.length && !editor.reels.length);
+  editor.photos.forEach((photo, index) => {
+    const card = document.createElement('article'); card.className = 'gallery-photo-card';
+    card.dataset.galleryGroup = 'photos'; card.dataset.galleryIndex = index;
+    const preview = document.createElement('button'); preview.type = 'button'; preview.className = 'gallery-photo-preview';
+    preview.setAttribute('aria-label', `Preview photo ${index + 1}`);
+    const image = document.createElement('img'); image.src = photo.url; image.alt = `Product photo ${index + 1}`; image.loading = 'lazy';
+    preview.append(image); preview.addEventListener('click', () => showPhotoPreview(photo, index)); card.append(preview);
+    appendText(card, 'p', `Photo ${index + 1}`, 'gallery-item-title');
+    const actions = document.createElement('div'); actions.className = 'gallery-actions';
+    const isCover = editor.coverMediaId === photo.id;
+    actions.append(galleryButton(isCover ? '✓ Cover photo' : 'Use as cover', () => { editor.coverMediaId = photo.id; galleryChanged('Cover photo selected. Save to update the collection.'); }, { primary: true, pressed: isCover, aria: `${isCover ? 'Selected cover:' : 'Use as cover:'} photo ${index + 1}` }));
+    const order = document.createElement('div'); order.className = 'gallery-order';
+    order.append(galleryButton('↑', () => moveGalleryItem('photos', index, -1), { aria: `Move photo ${index + 1} earlier`, boundary: index === 0 }), galleryButton('↓', () => moveGalleryItem('photos', index, 1), { aria: `Move photo ${index + 1} later`, boundary: index === editor.photos.length - 1 }));
+    actions.append(order, galleryButton('Remove', () => removeGalleryItem('photos', index), { aria: `Remove photo ${index + 1}` }));
+    card.append(actions); photos.append(card);
+  });
+  editor.reels.forEach((reel, index) => {
+    const card = document.createElement('article'); card.className = 'gallery-reel-card';
+    card.dataset.galleryGroup = 'reels'; card.dataset.galleryIndex = index;
+    const body = document.createElement('div'); body.className = 'gallery-reel-body';
+    appendText(body, 'p', `${reel.mediaId ? 'Video' : 'Reel link'} ${index + 1}`, 'gallery-item-title');
+    if (reel.media?.url) {
+      const video = document.createElement('video'); video.src = reel.media.url; video.controls = true; video.playsInline = true; video.preload = 'none'; video.setAttribute('aria-label', `Preview uploaded video ${index + 1}`); body.append(video);
+    }
+    if (reel.url) { const link = document.createElement('a'); link.href = reel.url; link.textContent = 'Open original Reel ↗'; link.className = 'text-link'; link.target = '_blank'; link.rel = 'noopener noreferrer'; body.append(link); }
+    const actions = document.createElement('div'); actions.className = 'gallery-actions';
+    actions.append(galleryButton('↑', () => moveGalleryItem('reels', index, -1), { aria: `Move video or Reel ${index + 1} earlier`, boundary: index === 0 }), galleryButton('↓', () => moveGalleryItem('reels', index, 1), { aria: `Move video or Reel ${index + 1} later`, boundary: index === editor.reels.length - 1 }), galleryButton('Remove', () => removeGalleryItem('reels', index), { aria: `Remove video or Reel ${index + 1}` }));
+    card.append(body, actions); reels.append(card);
+  });
+  updateBusy();
 }
 function renderMedia() {
   const editor = state.editor;
-  const videoUrl = safeUrl(editor.videoMedia?.url);
-  const preview = $('#video-preview');
+  syncPrimaryMedia(editor);
+  const videoUrl = safeUrl(editor.videoMedia?.url), preview = $('#video-preview');
   if (videoUrl && preview.getAttribute('src') !== videoUrl) preview.src = videoUrl;
   if (!videoUrl) { preview.pause(); preview.removeAttribute('src'); preview.load(); }
   show('#video-preview-wrap', Boolean(videoUrl));
   const photoUrl = safeUrl(editor.photoMedia?.url);
   if (photoUrl) $('#cover-preview').src = photoUrl; else $('#cover-preview').removeAttribute('src');
   show('#cover-preview-wrap', Boolean(photoUrl));
-  setText('#cover-upload-label', photoUrl ? 'Choose a different photo' : 'Choose a cover photo');
   show('#whatsapp-reminder', !state.shop.whatsappNumber);
-  updateReelLink();
+  renderGallery(); updateReelLink();
 }
+function addReelLink() {
+  const input = $('#reel-url'), raw = input.value.trim();
+  formError('#source-error');
+  if (!raw) return true;
+  const url = reelUrl(raw);
+  if (!url) { formError('#source-error', 'Enter a valid Instagram Reel or post link starting with https://www.instagram.com/.'); input.focus(); return false; }
+  if (state.editor.reels.some(reel => reel.url === url)) { formError('#source-error', 'This Reel is already in the gallery.'); return false; }
+  if (state.editor.reels.length >= 12) { formError('#source-error', 'Keep up to 12 uploaded videos and Reel links in one product.'); return false; }
+  state.editor.reels.push({ url }); input.value = '';
+  galleryChanged('Reel link added. It opens Instagram until you attach an uploaded video.');
+  return true;
+}
+$('#choose-photos').addEventListener('click', () => selectSourceMode('photos'));
 $('#choose-upload').addEventListener('click', () => selectSourceMode('upload'));
 $('#choose-reel').addEventListener('click', () => selectSourceMode('reel'));
-$('#reel-url').addEventListener('input', updateReelLink);
+$('#reel-url').addEventListener('input', () => { updateReelLink(); refreshDirty(); });
+$('#add-gallery-reel').addEventListener('click', addReelLink);
+$('#gallery-add-photos').addEventListener('click', () => $('#photo-file').click());
+$('#gallery-add-videos').addEventListener('click', () => $('#video-file').click());
+$('#gallery-add-reel-link').addEventListener('click', () => { setStep('source'); selectSourceMode('reel'); $('#reel-url').focus(); });
+$$('label.upload-zone[role="button"]').forEach(label => label.addEventListener('keydown', event => {
+  if (!['Enter', ' '].includes(event.key)) return;
+  event.preventDefault();
+  if (label.getAttribute('aria-disabled') !== 'true') document.getElementById(label.htmlFor)?.click();
+}));
+$('#close-gallery-image').addEventListener('click', () => $('#gallery-image-dialog').close());
+$('#gallery-image-dialog').addEventListener('close', () => $('#gallery-image-full').removeAttribute('src'));
 $('#continue-details').addEventListener('click', () => {
   formError('#source-error');
-  const value = $('#reel-url').value.trim();
-  if (value && !reelUrl(value)) { formError('#source-error', 'Enter a valid Instagram Reel or post link starting with https://www.instagram.com/.'); $('#reel-url').focus(); return; }
-  if (!state.editor.videoMediaId && !value && !state.editor.photoMediaId) { formError('#source-error', 'Upload an original video or add an Instagram Reel link to continue.'); return; }
-  setStep('details');
-  $('#product-title').focus({ preventScroll: true });
+  if (!addReelLink()) return;
+  if (!state.editor.photos.length && !state.editor.reels.length) { formError('#source-error', 'Add at least one photo, video or Instagram Reel link to continue.'); return; }
+  setStep('details'); $('#product-title').focus({ preventScroll: true });
 });
 $('#edit-source').addEventListener('click', () => setStep('source'));
 $('#product-form').addEventListener('input', (event) => {
   if (productFields.includes(event.target.name)) $('#facts-confirmed').checked = false;
-  formError('#product-error');
-  setText('#save-state', '');
-  refreshDirty();
+  formError('#product-error'); setText('#save-state', ''); refreshDirty();
 });
-$('#remove-cover').addEventListener('click', () => { state.editor.photoMediaId = null; state.editor.photoMedia = null; $('#facts-confirmed').checked = false; renderMedia(); refreshDirty(); setText('#cover-frame-note', ''); });
-$('#remove-video').addEventListener('click', () => { state.editor.videoMediaId = null; state.editor.videoMedia = null; $('#facts-confirmed').checked = false; renderMedia(); refreshDirty(); });
-
 function uploadFile(file, kind) {
   return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const record = { xhr };
-    const prefix = kind === 'video' ? 'video' : 'cover';
-    state.uploads.set(kind, record);
-    formError(`#${prefix}-upload-error`);
-    show(`#${prefix}-upload-state`);
-    setText(`#${prefix}-upload-message`, `Uploading ${kind === 'video' ? 'video' : 'cover photo'}…`);
-    $(`#${prefix}-upload-progress`).value = 0;
-    updateBusy();
-    const finish = () => { if (state.uploads.get(kind) === record) { state.uploads.delete(kind); show(`#${prefix}-upload-state`, false); updateBusy(); } };
-    xhr.open('POST', `${API}/uploads`);
-    xhr.timeout = 180000;
-    xhr.upload.addEventListener('progress', (event) => {
-      if (event.lengthComputable) {
-        const percent = Math.round(event.loaded / event.total * 100);
-        $(`#${prefix}-upload-progress`).value = percent;
-        setText(`#${prefix}-upload-message`, percent === 100 ? 'Finishing upload…' : `Uploading ${kind === 'video' ? 'video' : 'cover photo'}… ${percent}%`);
-      }
-    });
+    const xhr = new XMLHttpRequest(), record = { xhr };
+    state.uploads.set(kind, record); updateBusy();
+    const finish = () => { if (state.uploads.get(kind) === record) { state.uploads.delete(kind); updateBusy(); } };
+    xhr.open('POST', `${API}/uploads`); xhr.timeout = 180000;
+    xhr.upload.addEventListener('progress', event => { if (event.lengthComputable) $('#gallery-upload-progress').value = Math.round(event.loaded / event.total * 100); });
     xhr.addEventListener('load', () => {
-      finish();
-      let data = {};
-      try { data = JSON.parse(xhr.responseText || '{}'); } catch { /* Report an unreadable API response below. */ }
-      if (xhr.status < 200 || xhr.status >= 300) { const error = new Error(errorMessage(data, xhr.responseText || `Upload failed (${xhr.status}).`)); error.status = xhr.status; reject(error); return; }
-      if (!data.media?.id || !safeUrl(data.media.url)) { reject(new Error('The upload response did not include a usable media link. Please try again.')); return; }
+      finish(); let data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch { /* The API error below remains visible. */ }
+      if (xhr.status < 200 || xhr.status >= 300) { const error = new Error(errorMessage(data, `Upload failed (${xhr.status}).`)); error.status = xhr.status; reject(error); return; }
+      if (!data.media?.id || !safeUrl(data.media.url) || data.media.kind !== kind) { reject(new Error('The server did not confirm a usable uploaded file.')); return; }
       resolve({ ...data.media, url: safeUrl(data.media.url) });
     });
     xhr.addEventListener('error', () => { finish(); reject(new Error('The upload could not connect. Check your connection and try again.')); });
     xhr.addEventListener('timeout', () => { finish(); reject(new Error('The upload took too long. Please try again.')); });
-    xhr.addEventListener('abort', () => { finish(); const error = new Error('Upload cancelled. Your previous media is unchanged.'); error.cancelled = true; reject(error); });
+    xhr.addEventListener('abort', () => { finish(); const error = new Error('Remaining uploads cancelled. Photos and videos already added are still in your gallery.'); error.cancelled = true; reject(error); });
     const form = new FormData(); form.append('file', file); xhr.send(form);
   });
 }
@@ -704,74 +815,78 @@ function validateFile(file, kind) {
   const limit = (kind === 'video' ? 25 : 8) * 1024 * 1024;
   if (!types.includes(file.type)) throw new Error(kind === 'video' ? 'Choose an MP4 video.' : 'Choose a JPG, PNG or WebP image.');
   if (!file.size) throw new Error('This file is empty. Please choose another file.');
-  if (file.size > limit) throw new Error(`${kind === 'video' ? 'Videos must be 25 MB or smaller.' : 'Cover images must be 8 MB or smaller.'}`);
+  if (file.size > limit) throw new Error(`${kind === 'video' ? 'Videos must be 25 MB or smaller.' : 'Photos must be 8 MB or smaller.'}`);
 }
-async function acceptFile(file, kind) {
-  if (!file) return;
-  const editor = state.editor;
+async function extractVideoCover(file, editor, batch) {
+  const url = URL.createObjectURL(file), video = document.createElement('video');
+  video.muted = true; video.playsInline = true; video.preload = 'auto';
+  let timer;
   try {
-    validateFile(file, kind);
-    const media = await uploadFile(file, kind);
-    if (state.editor !== editor) return;
-    const field = kind === 'video' ? 'video' : 'photo';
-    editor[`${field}MediaId`] = media.id;
-    editor[`${field}Media`] = media;
-    $('#facts-confirmed').checked = false;
-    renderMedia(); refreshDirty();
-    if (kind === 'video' && !editor.photoMediaId) extractCover(file, editor);
-    if (kind === 'cover') setText('#cover-frame-note', 'Your cover photo is ready. Save the product to keep it.');
-  } catch (error) {
-    if (state.editor !== editor) return;
-    if (error.cancelled) { notice(error.message); return; }
-    formError(`#${kind === 'video' ? 'video' : 'cover'}-upload-error`, error.message);
-  }
-}
-async function extractCover(file, editor) {
-  setText('#cover-frame-note', 'Choosing a frame from your video… You can also upload your own photo.');
-  const url = URL.createObjectURL(file);
-  const video = document.createElement('video');
-  video.preload = 'auto'; video.muted = true; video.playsInline = true;
-  let timeout;
-  try {
+    setText('#gallery-upload-message', 'Choosing a cover frame from your video…');
     await new Promise((resolve, reject) => {
-      timeout = setTimeout(() => reject(new Error('Frame preview unavailable')), 12000);
-      video.addEventListener('error', () => reject(new Error('Frame preview unavailable')), { once: true });
+      timer = setTimeout(() => reject(new Error('Video frame unavailable')), 12000);
+      video.addEventListener('error', () => reject(new Error('Video frame unavailable')), { once: true });
       video.addEventListener('loadeddata', () => {
         const time = Number.isFinite(video.duration) && video.duration > 0.2 ? Math.min(1, video.duration / 3) : 0;
         if (time) { video.addEventListener('seeked', resolve, { once: true }); video.currentTime = time; } else resolve();
       }, { once: true });
       video.src = url;
     });
-    clearTimeout(timeout);
-    if (state.editor !== editor || editor.photoMediaId || state.uploads.has('cover')) return;
-    if (!video.videoWidth || !video.videoHeight) throw new Error('Frame preview unavailable');
-    const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 1400 / Math.max(video.videoWidth, video.videoHeight));
+    if (batch.stop || state.editor !== editor || editor.photos.length || !video.videoWidth || !video.videoHeight) return;
+    const canvas = document.createElement('canvas'), scale = Math.min(1, 1400 / Math.max(video.videoWidth, video.videoHeight));
     canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Frame preview unavailable');
-    context.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.88));
-    if (!blob) throw new Error('Frame preview unavailable');
-    if (state.editor !== editor || editor.photoMediaId || state.uploads.has('cover')) return;
-    const media = await uploadFile(new File([blob], 'video-cover.jpg', { type: 'image/jpeg' }), 'cover');
-    if (state.editor !== editor || editor.photoMediaId) return;
-    editor.photoMediaId = media.id; editor.photoMedia = media;
-    $('#facts-confirmed').checked = false;
-    renderMedia(); refreshDirty();
-    setText('#cover-frame-note', 'A frame from your video is ready. You can replace it with your own photo.');
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88));
+    if (!blob || batch.stop || state.editor !== editor || editor.photos.length) return;
+    const media = await uploadFile(new File([blob], 'video-cover.jpg', { type: 'image/jpeg' }), 'photo');
+    if (state.editor !== editor) return;
+    editor.photos.push(media); editor.coverMediaId = media.id;
+    galleryChanged('A video frame was added as your cover. You can choose another gallery photo instead.');
   } catch (error) {
-    if (state.editor === editor && !editor.photoMediaId) setText('#cover-frame-note', error.cancelled ? 'Automatic cover cancelled. You can choose your own photo.' : 'We couldn’t make a cover from this video. You can choose your own photo.');
-  } finally { clearTimeout(timeout); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
+    if (state.editor === editor && !batch.stop) setText('#gallery-message', 'Your video is in the gallery. Add a photo if you would like a collection cover.');
+  } finally { clearTimeout(timer); video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
 }
-$('#video-file').addEventListener('change', (event) => { acceptFile(event.target.files[0], 'video'); event.target.value = ''; });
-$('#cover-file').addEventListener('change', (event) => { acceptFile(event.target.files[0], 'cover'); event.target.value = ''; });
-$('#cancel-video-upload').addEventListener('click', () => state.uploads.get('video')?.xhr.abort());
-$('#cancel-cover-upload').addEventListener('click', () => state.uploads.get('cover')?.xhr.abort());
+async function acceptFiles(files, kind) {
+  files = [...files]; if (!files.length || !state.editor || state.saving || state.uploadBatch) return;
+  const editor = state.editor;
+  formError('#gallery-upload-error');
+  try {
+    files.forEach(file => validateFile(file, kind));
+    const count = kind === 'photo' ? editor.photos.length : editor.reels.length;
+    if (count + files.length > (kind === 'photo' ? 24 : 12)) throw new Error(kind === 'photo' ? 'Keep up to 24 photos in one product gallery.' : 'Keep up to 12 videos and Reel links in one product.');
+  } catch (error) { formError('#gallery-upload-error', error.message); return; }
+  const batch = { stop: false, editor, added: 0 };
+  state.uploadBatch = batch; show('#gallery-upload-state'); updateBusy();
+  try {
+    for (const [index, file] of files.entries()) {
+      if (batch.stop || state.editor !== editor) break;
+      setText('#gallery-upload-message', `Uploading ${kind === 'photo' ? 'photo' : 'video'} ${index + 1} of ${files.length}…`);
+      $('#gallery-upload-progress').value = 0;
+      const media = await uploadFile(file, kind);
+      if (state.editor !== editor) break;
+      if (kind === 'photo') { editor.photos.push(media); if (!editor.coverMediaId) editor.coverMediaId = media.id; }
+      else editor.reels.push({ mediaId: media.id, media });
+      batch.added += 1;
+      galleryChanged(`${batch.added} of ${files.length} files added. Save the product to keep your gallery.`);
+      if (kind === 'video' && !editor.photos.length && !batch.stop) await extractVideoCover(file, editor, batch);
+    }
+  } catch (error) {
+    if (state.editor !== editor) return;
+    const message = `${error.message} ${batch.added} of ${files.length} files were added; those files are still available to save.`;
+    if (error.cancelled) setText('#gallery-message', message); else formError('#gallery-upload-error', message);
+  } finally {
+    if (state.uploadBatch === batch) { state.uploadBatch = null; show('#gallery-upload-state', false); updateBusy(); }
+    if (state.editor === editor) { renderMedia(); refreshDirty(); }
+  }
+}
+$('#photo-file').addEventListener('change', event => { acceptFiles(event.target.files, 'photo'); event.target.value = ''; });
+$('#cover-file').addEventListener('change', event => { acceptFiles(event.target.files, 'photo'); event.target.value = ''; });
+$('#video-file').addEventListener('change', event => { acceptFiles(event.target.files, 'video'); event.target.value = ''; });
+$('#cancel-gallery-upload').addEventListener('click', () => { if (state.uploadBatch) state.uploadBatch.stop = true; for (const upload of state.uploads.values()) upload.xhr.abort(); });
 
 function publicationError(value) {
   if (!value.title) return 'Add a product name before publishing.';
-  if (!value.videoMediaId && !value.photoMediaId && !value.reelUrl) return 'Add original media or an Instagram Reel link before publishing.';
+  if (!value.photoMediaIds.length && !value.reels.length) return 'Add a photo, video or Instagram Reel link before publishing.';
   const missing = ['price', 'sizes', 'fabric', 'work', 'availability'].filter((key) => !value[key]);
   if (missing.length) return `Add ${missing.join(', ')} before publishing. If there is no added work, describe that in the work / finish field.`;
   if (!value.factsConfirmed) return 'Confirm your product details before publishing.';
@@ -810,11 +925,11 @@ function offerExistingIntake(product) {
   $('#save-state').after(button);
 }
 async function saveProduct(status, overrides = {}) {
-  if (!state.editor || state.saving || state.uploads.size) return;
+  if (!state.editor || state.saving || state.uploads.size || state.uploadBatch) return;
+  if ($('#reel-url').value.trim() && !addReelLink()) { setStep('source'); selectSourceMode('reel'); return; }
   formError('#product-error');
   $('#reload-product')?.remove();
   const value = { ...editorValues(), ...overrides, status };
-  if (value.reelUrl && !reelUrl(value.reelUrl)) { formError('#product-error', 'Enter a valid Instagram Reel or post link.'); return; }
   if (status === 'published') {
     const problem = publicationError(value);
     if (problem) { formError('#product-error', problem); return; }
@@ -822,11 +937,12 @@ async function saveProduct(status, overrides = {}) {
   const editor = state.editor;
   try {
     state.saving = true; updateBusy(); setText('#save-state', status === 'published' ? 'Saving your published product…' : 'Saving…');
-    if (!editor.id && value.reelUrl) {
+    const primaryReelUrl = value.reels.find(reel => reel.url)?.url;
+    if (!editor.id && primaryReelUrl) {
       if (!editor.intakePayload) {
         const draft = {};
         ['title', 'description', 'colour', 'category'].forEach((key) => { if (value[key]) draft[key] = value[key]; });
-        editor.intakePayload = { source: { kind: 'instagram-reel', url: value.reelUrl }, draft, requestId: editor.intakeRequestId };
+        editor.intakePayload = { source: { kind: 'instagram-reel', url: primaryReelUrl }, draft, requestId: editor.intakeRequestId };
       }
       renderProvenance();
       setText('#save-state', 'Recording the Instagram source as a private backend draft…');
@@ -873,6 +989,6 @@ $('#editor-back').addEventListener('click', () => navigate('collection'));
 $('#configure-whatsapp').addEventListener('click', () => navigate('shop'));
 $('#retry-session').addEventListener('click', start);
 window.addEventListener('beforeunload', (event) => {
-  if (currentDirty() || state.uploads.size || state.saving || state.importing) { event.preventDefault(); event.returnValue = ''; }
+  if (currentDirty() || state.uploads.size || state.uploadBatch || state.saving || state.importing) { event.preventDefault(); event.returnValue = ''; }
 });
 start();

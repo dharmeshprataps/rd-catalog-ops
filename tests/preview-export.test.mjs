@@ -24,7 +24,7 @@ async function fixture(t) {
   const outDir = path.join(root, 'workspace', 'sites', 'phone-preview', 'dist');
   await mkdir(mediaDirectory, { recursive: true });
   await mkdir(path.join(root, 'preview'));
-  for (const [filename, content] of Object.entries({ 'index.html': '<h1>Public preview</h1>', 'app.js': 'fetch("./catalogue.json");', 'styles.css': 'body{margin:0}' })) await writeFile(path.join(root, 'preview', filename), content);
+  for (const [filename, content] of Object.entries({ 'index.html': '<h1>Public preview</h1>', 'app.js': 'fetch("./catalogue.json");', 'styles.css': 'body{margin:0}', 'contract.js':'/* fixed contract */', 'metrics.js':'/* fixed metrics */' })) await writeFile(path.join(root, 'preview', filename), content);
   await writeFile(path.join(mediaDirectory, 'dress.png'), png);
   await writeFile(path.join(mediaDirectory, 'source.mp4'), videoBytes);
   await writeFile(path.join(mediaDirectory, 'excluded.png'), png);
@@ -75,7 +75,7 @@ test('public export uses a strict field allowlist and copies only referenced ori
   assert.equal(product.reels[0].url, 'https://www.instagram.com/reel/source/');
   assert.doesNotMatch(raw, /PRIVATE-|<script>|utm_source|sourcePostId|tryOn|audit/);
   assert.deepEqual((await readdir(path.join(f.outDir, 'media'))).sort(), ['dress.png', 'source.mp4']);
-  assert.deepEqual((await readdir(f.outDir)).sort(), ['.preview-build.json', 'app.js', 'catalogue.json', 'index.html', 'media', 'styles.css']);
+  assert.deepEqual((await readdir(f.outDir)).sort(), ['.preview-build.json', 'app.js', 'catalogue.json', 'contract.js', 'index.html', 'media', 'metrics.js', 'styles.css']);
   assert.deepEqual(await readFile(path.join(f.outDir, 'media', 'dress.png')), png);
   assert.deepEqual(await readFile(path.join(f.outDir, 'media', 'source.mp4')), videoBytes);
   assert.equal(f.calls.length, 1);
@@ -170,7 +170,7 @@ test('export refuses unrelated output directories and unknown existing files', a
 });
 
 test('rebuild cannot follow output file symlinks outside its dist directory', async (t) => {
-  for (const relative of ['index.html', 'app.js', 'styles.css', 'catalogue.json', '.preview-build.json', 'media/dress.png', 'media/source.mp4']) await t.test(relative, async (t) => {
+  for (const relative of ['index.html', 'app.js', 'styles.css', 'contract.js', 'metrics.js', 'catalogue.json', '.preview-build.json', 'media/dress.png', 'media/source.mp4']) await t.test(relative, async (t) => {
     const f = await fixture(t); await f.exportPreview();
     const target = path.join(f.outDir, relative), outside = path.join(f.root, 'outside-target');
     // Use original content so a symlinked build marker remains syntactically valid.

@@ -9,6 +9,9 @@ import { createD1Repository } from '../platform/backend/repository.mjs';
 const base='https://catalog.example',secret='x'.repeat(64),migrationRoot=new URL('../platform/hosted/drizzle/',import.meta.url);
 const migrations=(await Promise.all((await readdir(migrationRoot)).filter(name=>name.endsWith('.sql')).sort().map(name=>readFile(new URL(name,migrationRoot),'utf8')))).join('\n');
 const input=(extra={})=>({profileUrl:'https://instagram.com/prateekandchander/?utm_source=share',limit:100,requestId:randomUUID(),...extra});
+const box=(type,body)=>{const header=Buffer.alloc(8);header.writeUInt32BE(body.length+8);header.write(type,4);return Buffer.concat([header,body]);};
+const handler=Buffer.alloc(12);handler.write('vide',8);
+const video=Buffer.concat([box('ftyp',Buffer.from('isom\0\0\0\0mp42','binary')),box('moov',Buffer.concat([box('mvhd',Buffer.alloc(20)),box('trak',box('mdia',box('hdlr',handler)))])),box('mdat',Buffer.alloc(4096))]);
 const plan=(count=1)=>({schema:'rdai.instagram-intake-plan',version:1,batchId:'profile-test',requiresOwnerReview:true,commercialFacts:'unconfirmed',media:'source-links-only; upload and review covers separately',requests:Array.from({length:count},(_,i)=>({source:{kind:'instagram-reel',url:`https://www.instagram.com/reel/Source${i}/`,unitKey:'outfit:one'},draft:{title:`Garment ${i}`,description:'An observed garment',colour:'Pink',category:'Lehenga'},requestId:randomUUID()})),provenance:[]});
 async function fixture(t){
  const db=new DatabaseSync(':memory:');db.exec(migrations);t.after(()=>db.close());let time=Date.parse('2026-11-16T00:00:00Z'),failPut=false,queryCount=0;const objects=new Map();
@@ -77,6 +80,29 @@ test('uploaded media uses durable content-bound receipts and canonical completio
  const products=(await(await f.platform('products')).json()).products;assert.equal(products.length,1);assert.equal(products[0].status,'draft');assert.equal(products[0].factsConfirmed,false);assert.equal(products[0].price,'');assert.equal(products[0].photoMediaId,media.id);
  assert.equal((await f.platform(`media/${media.id}`,{user:null})).status,404);assert.equal((await f.platform(`media/${media.id}`)).status,200);
  const repeated=await f.bridge(`jobs/${claim.id}/complete`,payload);assert.equal(repeated.status,200);assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM products').get().count,1);
+});
+test('completion binds ordered photo galleries, cover choice and all associated Reels to private canonical drafts',async(t)=>{
+ const f=await fixture(t);await f.create();const claim=await f.claim(),media=[];
+ for(const bytes of [undefined,undefined,video]){const response=await f.asset(claim,bytes?{bytes}:{});assert.equal(response.status,200,await response.clone().text());media.push((await response.json()).media);}
+ const resultPlan=plan(),entry={requestId:resultPlan.requests[0].requestId,photoMediaIds:[media[0].id,media[1].id],coverMediaId:media[1].id,reels:[{mediaId:media[2].id,url:resultPlan.requests[0].source.url},{url:'https://www.instagram.com/reel/Second22/'}]};
+ const payload={claimToken:claim.claimToken,plan:resultPlan,assets:[entry]},response=await f.bridge(`jobs/${claim.id}/complete`,payload);assert.equal(response.status,200,await response.clone().text());assert.equal((await response.json()).job.status,'completed');
+ const product=(await(await f.platform('products')).json()).products[0];assert.equal(product.status,'draft');assert.equal(product.factsConfirmed,false);assert.equal(product.coverMediaId,media[1].id);assert.deepEqual(product.photoMediaIds,entry.photoMediaIds);assert.equal(product.reels.length,2);assert.equal(product.reels[0].mediaId,media[2].id);assert.equal(product.reels[1].url,'https://www.instagram.com/reel/Second22/');
+ for(const item of media)assert.equal((await f.platform(`media/${item.id}`,{user:null})).status,404);
+ assert.equal((await f.bridge(`jobs/${claim.id}/complete`,payload)).status,200);assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM products').get().count,1);
+});
+test('gallery completion rejects invalid shapes, foreign-job assets and type-confused references before draft writes',async(t)=>{
+ const f=await fixture(t);await f.create();const claim=await f.claim(),photo=(await(await f.asset(claim)).json()).media,clip=(await(await f.asset(claim,{bytes:video})).json()).media,resultPlan=plan();
+ const valid={requestId:resultPlan.requests[0].requestId,photoMediaIds:[photo.id],coverMediaId:photo.id,reels:[{mediaId:clip.id,url:resultPlan.requests[0].source.url}]};
+ const invalid=[{...valid,photoMediaId:photo.id},{...valid,photoMediaIds:Array.from({length:25},()=>randomUUID())},{...valid,photoMediaIds:[photo.id,photo.id]},{...valid,coverMediaId:randomUUID()},{...valid,photoMediaIds:[clip.id],coverMediaId:clip.id},{...valid,reels:[{mediaId:photo.id}]},{...valid,reels:[{url:'https://evil.example/reel/Source0/'}]},{...valid,reels:[{url:valid.reels[0].url},{url:valid.reels[0].url+'?tracking=true'}]},{...valid,reels:[{mediaId:clip.id},{mediaId:clip.id}]},{...valid,photoMediaIds:[randomUUID()],coverMediaId:null}];
+ for(const entry of invalid){const response=await f.bridge(`jobs/${claim.id}/complete`,{claimToken:claim.claimToken,plan:resultPlan,assets:[entry]});assert.equal(response.status,400,await response.clone().text());assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM products').get().count,0);}
+});
+test('a later profile import cannot replace a seller-edited gallery on an existing canonical garment',async(t)=>{
+ const f=await fixture(t);await f.create();const firstClaim=await f.claim(),firstMedia=(await(await f.asset(firstClaim)).json()).media,resultPlan=plan(),binding={requestId:resultPlan.requests[0].requestId,photoMediaIds:[firstMedia.id],coverMediaId:firstMedia.id,reels:[{url:resultPlan.requests[0].source.url}]};
+ assert.equal((await f.bridge(`jobs/${firstClaim.id}/complete`,{claimToken:firstClaim.claimToken,plan:resultPlan,assets:[binding]})).status,200);
+ const original=(await(await f.platform('products')).json()).products[0];assert.equal((await f.platform(`products/${original.id}`,{method:'PATCH',data:{version:original.version,title:'Seller revised gallery'}})).status,200);
+ f.setTime(f.now()+1000);await f.bridge('heartbeat',{available:true});await f.create();const nextClaim=await f.claim(),nextMedia=(await(await f.asset(nextClaim)).json()).media;
+ const response=await f.bridge(`jobs/${nextClaim.id}/complete`,{claimToken:nextClaim.claimToken,plan:resultPlan,assets:[{...binding,photoMediaIds:[nextMedia.id],coverMediaId:nextMedia.id}]});assert.equal(response.status,200,await response.clone().text());const completed=await response.json();assert.equal(completed.job.created,0);assert.equal(completed.job.reused,1);
+ const saved=(await(await f.platform('products')).json()).products[0];assert.equal(saved.title,'Seller revised gallery');assert.deepEqual(saved.photoMediaIds,[firstMedia.id]);assert.equal(saved.coverMediaId,firstMedia.id);
 });
 test('asset retry resumes failed storage PUT without duplicating media; invalid bytes never reserve storage',async(t)=>{
  const f=await fixture(t);await f.create();const claim=await f.claim(),assetKey=randomUUID();f.setFailPut(true);const failed=await f.asset(claim,{assetKey});assert.equal(failed.status,503);assert.equal((await failed.text()).includes('provider'),false);assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM media').get().count,1);

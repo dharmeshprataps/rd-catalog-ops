@@ -1,9 +1,11 @@
 /** Read-only, versioned data projection. No templates, components or layout instructions. */
 import { createD1Repository } from './repository.mjs';
 import { getTryonCapability } from './tryon-queue.mjs';
+import { storedProductGallery, coverFirstPhotoIds } from './product-gallery.mjs';
 
 export const STOREFRONT_SCHEMA_VERSION=1;
 const MAX_PRODUCTS=500;
+const MAX_MEDIA_REFERENCES=18000; // 500 products × (24 photos + 12 videos/source Reels).
 const MAX_RESPONSE_BYTES=8*1024*1024;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DESIGN_KEYS=['category','colour','silhouette','neckline','sleeves','embroidery','motifPlacement','hem','dupattas'];
@@ -32,9 +34,8 @@ function productBase(source){
 function publishedProduct(row){
   let sizes='';try{sizes=JSON.parse(row.sizes_json);}catch{/* Unknown facts stay unknown. */}
   const p=productBase({...row,sizes,design:{category:row.category,colour:row.colour,silhouette:row.description,embroidery:row.work}});
-  if(UUID.test(row.photo_media_id||''))p.photos.push({url:`/api/platform/media/${row.photo_media_id}`});
-  const source=reelUrl(row.reel_url);
-  if(source||UUID.test(row.video_media_id||''))p.reels.push({url:source,...(UUID.test(row.video_media_id||'')?{mediaUrl:`/api/platform/media/${row.video_media_id}`} : {}),mixedProducts:false});
+  p.photos=coverFirstPhotoIds(row).filter(id=>UUID.test(id)).map(id=>({url:`/api/platform/media/${id}`}));
+  p.reels=storedProductGallery(row).reels.map(entry=>({url:reelUrl(entry.url),...(UUID.test(entry.mediaId||'')?{mediaUrl:`/api/platform/media/${entry.mediaId}`} : {}),mixedProducts:false})).filter(entry=>entry.url||entry.mediaUrl);
   return p;
 }
 /** Legacy sample is an explicit backend demo fixture, never a live tenant database. */
@@ -73,7 +74,7 @@ export async function handleStorefrontRequest(request,env={},options={}){
       if(!match)throw error(404,'Storefront API route not found.');
       result=await shopReadModel(match[1],env,options);
     }
-    if(new TextEncoder().encode(JSON.stringify(result)).length>MAX_RESPONSE_BYTES)throw error(503,'This catalogue is too large to load safely.');
+    if(result.products.reduce((total,product)=>total+product.photos.length+product.reels.length,0)>MAX_MEDIA_REFERENCES||new TextEncoder().encode(JSON.stringify(result)).length>MAX_RESPONSE_BYTES)throw error(503,'This catalogue is too large to load safely.');
     return respond(result);
   }catch(err){return respond({error:err.status?err.message:'The catalogue is temporarily unavailable.'},err.status||503);}
 }

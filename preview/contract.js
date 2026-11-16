@@ -1,7 +1,7 @@
 // This contract accepts data for the fixed storefront. It never interprets
 // server-supplied markup, styles, component names or navigation instructions.
 export const STOREFRONT_SCHEMA_VERSION = 1;
-export const STOREFRONT_LIMITS = Object.freeze({ responseBytes: 8 * 1024 * 1024, products: 500, photosPerProduct: 24, reelsPerProduct: 12, mediaReferences: 4000 });
+export const STOREFRONT_LIMITS = Object.freeze({ responseBytes: 8 * 1024 * 1024, products: 500, photosPerProduct: 24, reelsPerProduct: 12, mediaReferences: 18000 });
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const MEDIA = new RegExp(`^/api/platform/media/${UUID}$`, 'i');
 const PRODUCT_KEYS = ['id', 'title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'design', 'photos', 'reels'];

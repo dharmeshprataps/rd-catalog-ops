@@ -18,6 +18,7 @@ export const products = sqliteTable('products', {
   fabric: text('fabric').notNull().default(''), work: text('work').notNull().default(''), availability: text('availability').notNull().default(''),
   colour: text('colour').notNull().default(''), category: text('category').notNull().default(''), reelUrl: text('reel_url').notNull().default(''),
   photoMediaId: text('photo_media_id').references(() => media.id), videoMediaId: text('video_media_id').references(() => media.id),
+  photoMediaIdsJson: text('photo_media_ids_json').notNull().default('[]'), reelsJson: text('reels_json').notNull().default('[]'),
   factsConfirmed: integer('facts_confirmed').notNull().default(0), status: text('status').notNull().default('draft'),
   version: integer('version').notNull().default(1), createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
 }, table => [index('products_shop_status_idx').on(table.shopId, table.status)]);
@@ -71,3 +72,14 @@ export const sellerBootstraps = sqliteTable('seller_bootstraps', {
   configHash: text('config_hash').notNull(), claimedUserId: text('claimed_user_id'),
   createdAt: text('created_at').notNull(), claimedAt: text('claimed_at'),
 });
+
+export const metricSessions = sqliteTable('metric_sessions', {
+  sessionHash: text('session_hash').primaryKey(), shopId: text('shop_id').notNull().references(() => shops.id),
+  day: text('day').notNull(), source: text('source').notNull().default('direct'), createdAt: integer('created_at').notNull(),
+}, table => [index('metric_sessions_shop_day_idx').on(table.shopId,table.day)]);
+export const metricEvents = sqliteTable('metric_events', {
+  sessionHash: text('session_hash').notNull().references(() => metricSessions.sessionHash, {onDelete:'cascade'}),
+  eventKey: text('event_key').notNull(), shopId: text('shop_id').notNull().references(() => shops.id),
+  day: text('day').notNull(), kind: text('kind').notNull(), productId: text('product_id'), mediaIndex: integer('media_index'),
+  createdAt: integer('created_at').notNull(),
+}, table => [primaryKey({columns:[table.sessionHash,table.eventKey]}),index('metric_events_shop_day_kind_idx').on(table.shopId,table.day,table.kind),index('metric_events_product_session_idx').on(table.sessionHash,table.productId,table.kind)]);

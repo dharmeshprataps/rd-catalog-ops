@@ -1,6 +1,7 @@
 /** Durable profile intake. Only the paired outbound Mac worker accesses Instagram. */
 import { Buffer } from 'node:buffer';
-import { CatalogError, fail, plain, strictObject, updateCatalogProduct } from './catalog-commands.mjs';
+import { CatalogError, canonicalReelUrl, fail, plain, strictObject, updateCatalogProduct } from './catalog-commands.mjs';
+import { storedProductGallery } from './product-gallery.mjs';
 import { createD1Repository } from './repository.mjs';
 import { submitCatalogIntake, validateIntakeInput } from './intake.mjs';
 import { validateMediaBytes } from './service.mjs';
@@ -83,7 +84,23 @@ function validatePlan(data,job){
   if(plan.schema!=='rdai.instagram-intake-plan'||plan.version!==1||plan.requiresOwnerReview!==true||plan.commercialFacts!=='unconfirmed'||plan.media!=='source-links-only; upload and review covers separately'||!Array.isArray(plan.requests)||plan.requests.length<1||plan.requests.length>400)fail(400,'Use a completed, bounded Instagram intake plan.');
   const ids=new Set(),sources=new Set();for(const entry of plan.requests){const input=validateIntakeInput(entry);if(ids.has(input.requestId)||sources.has(input.sourceKey))fail(400,'The import plan contains duplicate product identities.');ids.add(input.requestId);sources.add(input.sourceKey);}
   const assets=data.assets??[];if(!Array.isArray(assets)||assets.length>plan.requests.length)fail(400,'Invalid import media bindings.');
-  const bindingIds=new Set();for(const entry of assets){strictObject(entry,['requestId','photoMediaId','videoMediaId']);if(!UUID.test(entry.requestId||'')||!ids.has(entry.requestId.toLowerCase())||bindingIds.has(entry.requestId.toLowerCase()))fail(400,'Invalid import media request.');bindingIds.add(entry.requestId.toLowerCase());for(const key of ['photoMediaId','videoMediaId'])if(entry[key]!==undefined&&!UUID.test(entry[key]||''))fail(400,'Invalid import media reference.');}
+  const bindingIds=new Set();for(const entry of assets){
+    strictObject(entry,['requestId','photoMediaId','videoMediaId','photoMediaIds','coverMediaId','reels']);
+    if(!UUID.test(entry.requestId||'')||!ids.has(entry.requestId.toLowerCase())||bindingIds.has(entry.requestId.toLowerCase()))fail(400,'Invalid import media request.');bindingIds.add(entry.requestId.toLowerCase());
+    const gallery=['photoMediaIds','coverMediaId','reels'].some(key=>Object.hasOwn(entry,key));
+    if(gallery){
+      if(Object.hasOwn(entry,'photoMediaId')||Object.hasOwn(entry,'videoMediaId'))fail(400,'Use either gallery or legacy media bindings.');
+      if(!Array.isArray(entry.photoMediaIds)||entry.photoMediaIds.length>24||entry.photoMediaIds.some(value=>!UUID.test(value||''))||new Set(entry.photoMediaIds).size!==entry.photoMediaIds.length)fail(400,'Invalid import photo gallery.');
+      if(entry.coverMediaId!==null&&(!UUID.test(entry.coverMediaId||'')||!entry.photoMediaIds.includes(entry.coverMediaId)))fail(400,'Choose an imported photo for the cover.');
+      if(!Array.isArray(entry.reels)||entry.reels.length>12)fail(400,'Invalid import Reel gallery.');
+      const videos=new Set(),urls=new Set();for(const reel of entry.reels){
+        strictObject(reel,['mediaId','url']);
+        if(!reel.mediaId&&!reel.url)fail(400,'An imported Reel needs media or an original source link.');
+        if(reel.mediaId!==undefined){if(!UUID.test(reel.mediaId||'')||videos.has(reel.mediaId))fail(400,'Invalid or duplicate import video.');videos.add(reel.mediaId);}
+        if(reel.url!==undefined){const url=canonicalReelUrl(reel.url);if(!url||urls.has(url))fail(400,'Invalid or duplicate import Reel link.');urls.add(url);}
+      }
+    }else for(const key of ['photoMediaId','videoMediaId'])if(entry[key]!==undefined&&!UUID.test(entry[key]||''))fail(400,'Invalid import media reference.');
+  }
   return {plan,assets};
 }
 async function complete(request,env,id,now,options){
@@ -94,9 +111,9 @@ async function complete(request,env,id,now,options){
   // Validate all referenced objects before creating any products, and require
   // receipts owned by this exact job, not merely some media owned by the seller.
   const readyAssets=new Map((await all(env,'SELECT m.* FROM instagram_import_assets a JOIN media m ON m.id=a.media_id WHERE a.job_id=? AND a.ready=1',id)).map(asset=>[asset.id,asset]));
-  for(const entry of assets)for(const [key,kind]of [['photoMediaId','photo'],['videoMediaId','video']])if(entry[key]){
-    const asset=readyAssets.get(entry[key]);
-    if(!asset||asset.shop_id!==state.shop.id||asset.kind!==kind)fail(400,'Import media is missing, incomplete or belongs to another job.');
+  for(const entry of assets){
+    const references=[...(entry.photoMediaIds||[]).map(mediaId=>[mediaId,'photo']),...(entry.reels||[]).filter(reel=>reel.mediaId).map(reel=>[reel.mediaId,'video']),...[['photoMediaId','photo'],['videoMediaId','video']].filter(([key])=>entry[key]).map(([key,kind])=>[entry[key],kind])];
+    for(const [mediaId,kind]of references){const asset=readyAssets.get(mediaId);if(!asset||asset.shop_id!==state.shop.id||asset.kind!==kind)fail(400,'Import media is missing, incomplete or belongs to another job.');}
   }
   const applyLock=crypto.randomUUID();
   // Never steal an in-flight completion lock. A request that really died is
@@ -117,8 +134,10 @@ async function complete(request,env,id,now,options){
       const binding=assets.find(asset=>asset.requestId.toLowerCase()===input.requestId);
       if(ours&&binding){
         const product=await repository.getProduct(result.product.id,state.shop.id);
-        if(product?.version===1&&product.status==='draft'&&!product.photo_media_id&&!product.video_media_id){
-          await updateCatalogProduct({repository,shop:state.shop,id:product.id,data:{version:1,...binding.photoMediaId?{photoMediaId:binding.photoMediaId}:{},...binding.videoMediaId?{videoMediaId:binding.videoMediaId}:{}},now:()=>new Date(now)}).catch(error=>{if(error?.status!==409)throw error;});
+        const currentGallery=product&&storedProductGallery(product);
+        if(product?.version===1&&product.status==='draft'&&!currentGallery.photoMediaIds.length&&!currentGallery.reels.some(reel=>reel.mediaId)){
+          const gallery=Object.hasOwn(binding,'photoMediaIds')?{photoMediaIds:binding.photoMediaIds,coverMediaId:binding.coverMediaId,reels:binding.reels}:{...binding.photoMediaId?{photoMediaId:binding.photoMediaId}:{},...binding.videoMediaId?{videoMediaId:binding.videoMediaId}:{}};
+          await updateCatalogProduct({repository,shop:state.shop,id:product.id,data:{version:1,...gallery},now:()=>new Date(now)}).catch(error=>{if(error?.status!==409)throw error;});
         }
       }
       if(ours)created++;else reused++;

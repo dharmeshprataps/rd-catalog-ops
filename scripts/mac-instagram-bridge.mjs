@@ -6,7 +6,7 @@ import { chmod, mkdir, open, readFile, readdir, realpath, rename, rm } from 'nod
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createPipelineService } from './lib/pipeline.mjs';
-import { profileHandle, verifiedVideo } from './lib/instagram.mjs';
+import { canonicalInstagramUrl, profileHandle, verifiedVideo } from './lib/instagram.mjs';
 import { buildIntakePlan } from './instagram-intake-plan.mjs';
 import { validateBridgeSettings, loadBridgeSettings } from './mac-tryon-bridge.mjs';
 import { validateMediaBytes } from '../platform/backend/service.mjs';
@@ -75,10 +75,33 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
     const itemMap=new Map(batch.items.map(item=>[item.id||item.slug,item]));
     const descriptors=new Map(),bindings=[];let totalBytes=0,mediaWarning=false;
     const add=async(filename,kind)=>{if(!filename){if(kind==='photo')mediaWarning=true;return null;}if(descriptors.has(filename))return descriptors.get(filename).assetKey;if(descriptors.size>=100){mediaWarning=true;return null;}let bytes,type;try{({bytes,type}=await readAsset(receipt.batchId,filename));}catch{mediaWarning=true;return null;}if(type.kind!==kind||totalBytes+bytes.length>250*1024*1024){mediaWarning=true;return null;}totalBytes+=bytes.length;const assetKey=stableUUID(`${receipt.id}:${filename}`);descriptors.set(filename,{filename,kind,mimeType:type.mime,size:bytes.length,sha256:hash(bytes),assetKey});return assetKey;};
-    // Covers take priority over optional locally verified Reel video within bounded storage.
-    for(const source of plan.provenance){const item=itemMap.get(source.itemId);const photo=item.media.find(m=>m.kind==='source-photo'&&m.filename);bindings.push({requestId:source.requestId,photoAssetKey:await add(photo?.filename,'photo')});}
-    for(const [index,source]of plan.provenance.entries()){const item=itemMap.get(source.itemId);const video=item.media.find(m=>m.kind==='instagram-reel'&&m.filename&&m.playback==='local-video'&&(batch.sourcePosts||[]).some(p=>p.id===m.sourcePostId&&verifiedVideo(p.video)));bindings[index].videoAssetKey=await add(video?.filename,'video');}
-    const result={plan,files:[...descriptors.values()],bindings,mediaWarning};
+    const sources=plan.provenance.map(source=>{
+      const item=itemMap.get(source.itemId),photoNames=[...new Set(item.media.filter(m=>m.kind==='source-photo'&&m.filename).map(m=>m.filename))];
+      if(photoNames.length>24)mediaWarning=true;
+      const reels=[],seen=new Set();
+      for(const media of item.media.filter(m=>m.kind==='instagram-reel')){
+        const url=canonicalInstagramUrl(media.url);if(!url||seen.has(url))continue;seen.add(url);
+        if(reels.length>=12){mediaWarning=true;continue;}
+        // The saved local video must be the very asset verified for this Reel.
+        const verified=media.filename&&media.playback==='local-video'&&(batch.sourcePosts||[]).some(post=>post.id===media.sourcePostId&&post.video?.filename===media.filename&&verifiedVideo(post.video));
+        reels.push({url,...(verified?{filename:media.filename}:{})});
+      }
+      return {photoNames:photoNames.slice(0,24),reels};
+    });
+    // Give every garment its representative cover before spending the shared
+    // storage budget on extra angles and videos. Shared files upload only once.
+    for(const [index,source]of plan.provenance.entries()){
+      const cover=await add(sources[index].photoNames[0],'photo');
+      bindings.push({requestId:source.requestId,photoAssetKeys:cover?[cover]:[],coverAssetKey:cover,reels:[]});
+    }
+    for(const [index,source]of sources.entries())for(const filename of source.photoNames.slice(1)){
+      const key=await add(filename,'photo');if(key&&!bindings[index].photoAssetKeys.includes(key))bindings[index].photoAssetKeys.push(key);
+    }
+    for(const [index,source]of sources.entries())for(const reel of source.reels){
+      const videoAssetKey=reel.filename?await add(reel.filename,'video'):null;
+      bindings[index].reels.push({url:reel.url,...(videoAssetKey?{videoAssetKey}:{})});
+    }
+    const result={galleryVersion:1,plan,files:[...descriptors.values()],bindings,mediaWarning};
     await privateJSON(resultFile(receipt.id),result);receipt.resultHash=hash(JSON.stringify(result));receipt.uploaded={};receipt.phase='upload-pending';await save(receipt);return result;
   };
   const uploadResult=async(receipt)=>{
@@ -95,7 +118,14 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
         if(receipt.uploadsLimited)continue;
         if(!UUID.test(response?.media?.id||''))throw safeError();receipt.uploaded[file.assetKey]=response.media.id;await save(receipt);
       }
-      const assets=result.bindings.map(binding=>({requestId:binding.requestId,...(receipt.uploaded[binding.photoAssetKey]?{photoMediaId:receipt.uploaded[binding.photoAssetKey]}:{}),...(receipt.uploaded[binding.videoAssetKey]?{videoMediaId:receipt.uploaded[binding.videoAssetKey]}:{})}));
+      // A persisted pre-gallery result must keep its exact completion payload on
+      // retries, including if its first completion page already reached D1.
+      const assets=result.bindings.map(binding=>result.galleryVersion===1?{
+        requestId:binding.requestId,
+        photoMediaIds:binding.photoAssetKeys.map(key=>receipt.uploaded[key]).filter(Boolean),
+        coverMediaId:receipt.uploaded[binding.coverAssetKey]||binding.photoAssetKeys.map(key=>receipt.uploaded[key]).find(Boolean)||null,
+        reels:binding.reels.map(reel=>({url:reel.url,...(receipt.uploaded[reel.videoAssetKey]?{mediaId:receipt.uploaded[reel.videoAssetKey]}:{})})),
+      }:{requestId:binding.requestId,...(receipt.uploaded[binding.photoAssetKey]?{photoMediaId:receipt.uploaded[binding.photoAssetKey]}:{}),...(receipt.uploaded[binding.videoAssetKey]?{videoMediaId:receipt.uploaded[binding.videoAssetKey]}:{})});
       // The immutable plan is reapplied only by the idempotent canonical backend, never by analysis.
       for(let page=0;page<250&&!stopping;page++){
         receipt.phase='applying';await save(receipt);

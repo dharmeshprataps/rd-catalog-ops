@@ -85,7 +85,9 @@ test('resource caps accept 500 products and reject excess products or media refe
   data.products.push({ ...structuredClone(data.products[0]), id: 'overflow' }); rejects(data);
   const photos = fixture(); photos.products[0].photos = Array.from({ length: 25 }, () => ({ url: media })); rejects(photos);
   const reels = fixture(); reels.products[0].reels = Array.from({ length: 13 }, () => ({ mediaUrl: media, mixedProducts: false })); rejects(reels);
-  const total = fixture(); total.products = Array.from({ length: 500 }, (_, index) => ({ ...structuredClone(total.products[0]), id: `product-${index}`, photos: Array.from({ length: 9 }, () => ({ url: media })), reels: [] })); rejects(total);
+  const total = fixture(); total.products = Array.from({ length: 500 }, (_, index) => ({ ...structuredClone(total.products[0]), id: `product-${index}`, photos: Array.from({ length: 24 }, () => ({ url: media })), reels: Array.from({length:12}, () => ({mediaUrl:media,mixedProducts:false})) }));
+  assert.equal(validateStorefront(total, expected).products.length, 500);
+  total.products[0].reels.push({mediaUrl:media,mixedProducts:false}); rejects(total);
 });
 
 test('bounded JSON reader rejects HTML, malformed data and declared or streamed oversized responses', async () => {

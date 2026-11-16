@@ -10,8 +10,8 @@ async function fixture(t){
  const root=await mkdtemp(path.join(tmpdir(),'rdai-fixed-platform-'));t.after(()=>rm(root,{recursive:true,force:true}));
  for(const name of ['scripts','preview','platform/seller','platform/backend'])await mkdir(path.join(root,name),{recursive:true});
  await writeFile(path.join(root,'scripts/prepare-platform.mjs'),await readFile(new URL('../scripts/prepare-platform.mjs',import.meta.url)));
- for(const filename of ['app.js','styles.css','index.html','contract.js'])await writeFile(path.join(root,'preview',filename),filename==='index.html'?'<html><body>Fixed storefront</body></html>':`/* fixed ${filename} */`);
- for(const filename of ['app.js','styles.css','index.html'])await writeFile(path.join(root,'platform/seller',filename),filename==='index.html'?'<html><body>Fixed seller workspace</body></html>':`/* fixed ${filename} */`);
+ for(const filename of ['app.js','styles.css','index.html','contract.js','metrics.js'])await writeFile(path.join(root,'preview',filename),filename==='index.html'?'<html><body>Fixed storefront</body></html>':`/* fixed ${filename} */`);
+ for(const filename of ['app.js','styles.css','index.html','insights.js','insights.css'])await writeFile(path.join(root,'platform/seller',filename),filename==='index.html'?'<html><body>Fixed seller workspace</body></html>':`/* fixed ${filename} */`);
  await writeFile(path.join(root,'platform/backend/service.mjs'),'export const backend = true;');
  const prepare=()=>execute(process.execPath,[path.join(root,'scripts/prepare-platform.mjs')],{cwd:root});
  return{root,prepare,hosted:path.join(root,'platform/hosted')};
@@ -22,10 +22,12 @@ test('a fixed server-first application prepares without any Instagram batch or s
  assert.match(await readFile(path.join(f.hosted,'app/s/[slug]/route.ts'),'utf8'),/Fixed storefront/);
  await assert.rejects(readFile(path.join(f.hosted,'public/catalogue.json')),error=>error.code==='ENOENT');
  assert.match(await readFile(path.join(f.hosted,'public/contract.js'),'utf8'),/fixed contract/);
+ assert.match(await readFile(path.join(f.hosted,'public/metrics.js'),'utf8'),/fixed metrics/);
+ assert.match(await readFile(path.join(f.hosted,'public/seller/insights.js'),'utf8'),/fixed insights/);
 });
 test('changing optional demo records never generates or changes the storefront structure',async t=>{
  const f=await fixture(t);await f.prepare();
- const files=['app/route.ts','app/s/[slug]/route.ts','app/seller/route.ts','public/app.js','public/styles.css','public/contract.js'];
+ const files=['app/route.ts','app/s/[slug]/route.ts','app/seller/route.ts','public/app.js','public/styles.css','public/contract.js','public/metrics.js','public/seller/insights.js','public/seller/insights.css'];
  const snapshot=()=>Promise.all(files.map(file=>readFile(path.join(f.hosted,file),'utf8')));const before=await snapshot();
  const sample=path.join(f.root,'workspace/sites/approved-sample-assets/dist');await mkdir(sample,{recursive:true});
  await writeFile(path.join(sample,'.preview-build.json'),JSON.stringify({batchId:'prateekandchander-pipeline-proof-2026-11-14'}));

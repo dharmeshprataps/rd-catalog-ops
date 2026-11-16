@@ -54,9 +54,19 @@ An operator can also prepare an approved shop before its first sign-in through t
 
 The hosted `/seller` workspace is separate from the trusted Mac operator console. Sellers sign in with ChatGPT, create their own shop, and enter their **WhatsApp number with country code** in Shop settings. Each seller owns only their own products and media. New stores start empty; nobody can claim the sample seller's catalogue.
 
-Add a product using an original Instagram Reel link or an MP4 upload (up to 25 MiB). Video uploads can provide a cover frame in the browser; a separate JPEG/PNG/WebP cover photo can also be uploaded (up to 8 MiB). A Reel link is saved as a source link, not silently downloaded or advertised as a locally playable video. Drafts stay private. Publishing requires explicit confirmation of the product details and a configured WhatsApp number. Stock status, edits and archiving are reversible; stale edits return a conflict instead of overwriting newer changes.
+Create a product directly from photos, original videos or Instagram Reel links. Each product can contain up to 24 ordered JPEG/PNG/WebP photos (up to 8 MiB each) and 12 videos or Reel references (uploaded MP4 files up to 25 MiB each). Sellers can choose a cover, reorder media and remove attachments before saving. Photo-only products do not require a video or Reel. Upload batches retain completed files if a later upload fails or is cancelled. Existing products keep their media when edited through older clients.
+
+A Reel link is saved as a source link, not silently downloaded or advertised as a locally playable video. Drafts stay private, including every gallery attachment. Publishing requires explicit confirmation of the product details and a configured WhatsApp number. Stock status, edits and archiving are reversible; stale edits return a conflict instead of overwriting newer changes. Removing a gallery attachment removes its public association after saving; the stored file is not destructively deleted from other products that may use it.
 
 Customers browse `/s/SHOP-SLUG` on their phones and tap **Enquire on WhatsApp**. This opens the seller's chat with the product and catalogue link prefilled; no message is sent automatically. The site uses D1 for durable records and private R2 storage for uploads; browser storage is not the database.
+
+The customer gallery supports thumbnails, previous/next controls, keyboard navigation, horizontal swipes and an enlarged detail view. The seller's selected cover is used on the collection card. Reel switching pauses and releases the previous video; an original Instagram source link remains available when a local video cannot be played.
+
+### Seller insights
+
+The **Insights** tab shows 7- or 30-day shop visits, sessions opening products, sessions tapping WhatsApp, contact-intent rates, product impressions/opens/Reel plays, coarse traffic channels and current catalogue tasks. Import results and missing covers/details are included. A WhatsApp tap measures an attempt to open a chat, not a sent message or a sale. Audience measurements begin with this release; there is no fabricated historical traffic.
+
+The fixed storefront sends a small first-party event allowlist only for real shops. Anonymous browser sessions rotate after 30 minutes of inactivity; the server stores a shop/day-specific hash, not the raw session ID. No customer photos, account identity, IP address, raw search text or full referring URLs enter analytics. Seller previews, the demo and recognized bots are excluded. Card impressions need a second at half visibility. Reports are owner-only, deduplicated and limited to the past 30 days. Bounded cleanup runs on later metrics/report requests, so physical deletion can lag for idle shops. Pilot limits are 1,000 sessions per shop/day and 100 event slots per session/day. Client-side blocking and absent attribution can make measurements incomplete.
 
 ### Hosted try-on → private Mac worker
 

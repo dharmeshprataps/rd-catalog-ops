@@ -189,7 +189,12 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
     }
     if (path === 'products' && method === 'GET') {
       const shop = await requireShop(request,repository,env);
-      return json({products:await Promise.all((await repository.listProducts(shop.id)).map((item) => productView(item,repository)))});
+      const [products,files]=await Promise.all([repository.listProducts(shop.id),repository.listMedia?.(shop.id)]);
+      // One request-local tenant cache avoids a database request per product at
+      // the supported 500-product limit. Media objects never cross requests.
+      const owned=files?new Map(files.filter(file=>file.shop_id===shop.id).map(file=>[file.id,file])):null;
+      const viewRepository=owned?{...repository,getMediaMany:async ids=>[...new Set(ids)].map(id=>owned.get(id)).filter(Boolean)}:repository;
+      return json({products:await Promise.all(products.map(item=>productView(item,viewRepository)))});
     }
     if (path === 'products' && method === 'POST') {
       const shop=await requireShop(request,repository,env);

@@ -1,4 +1,5 @@
 import { readStorefrontResponse } from './contract.js';
+import { createMetricsTracker } from './metrics.js';
 
 // All structure, controls and styling belong to this frontend. The BFF may
 // supply only a validated versioned read model for the URL-selected mode.
@@ -16,6 +17,7 @@ let previousOverflow = '';
 let activeVideoCleanup = null;
 let activeTryonCleanup = null;
 let seller = {};
+let metrics = null;
 let tryonConfig = { available: false, reason: 'The try-on service is not available right now.' };
 const shopMatch = location.pathname.match(/^\/s\/([a-z0-9][a-z0-9-]{0,79})\/?$/i);
 const shopSlug = shopMatch ? shopMatch[1] : '';
@@ -97,6 +99,7 @@ function contactContent(product) {
   anchor.href = link;
   anchor.target = '_blank';
   anchor.rel = 'noopener noreferrer';
+  anchor.addEventListener('click', () => metrics?.record('whatsapp-tap', product ? {productId:product.id} : {}));
   return anchor;
 }
 
@@ -120,6 +123,7 @@ function card(product, index) {
     cover.append(node('span', 'cover-placeholder', 'Explore this look'));
   }
   cover.append(node('span', 'image-badge', `LOOK ${String(index + 1).padStart(2, '0')}`));
+  if (photos.length > 1) cover.append(node('span', 'photo-badge', `${photos.length} photos`));
   if (reels.length) cover.append(node('span', 'video-badge', `▶ ${reels.length} ${reels.length === 1 ? 'reel' : 'reels'}`));
   const body = node('div', 'product-body');
   body.append(node('p', 'eyebrow', [text(design.colour), text(design.category)].filter(Boolean).join(' / ') || 'THE COLLECTION'));
@@ -147,6 +151,7 @@ function renderProducts() {
     return (!query || searchable.includes(query)) && (!selectedColour || text(product.design?.colour) === selectedColour) && (!videoFilter.checked || reelsFor(product).length > 0);
   });
   grid.replaceChildren(...filtered.map(product => card(product, products.indexOf(product))));
+  metrics?.observeCards(grid.querySelectorAll('.product-card'));
   $('#empty-state').hidden = filtered.length !== 0;
   $('#result-count').textContent = `${filtered.length} of ${products.length} ${products.length === 1 ? 'look' : 'looks'}${query || selectedColour || videoFilter.checked ? ' shown' : ' to explore'}`;
 }
@@ -224,6 +229,7 @@ function reelSection(product, reels) {
   });
   selector.append(...buttons);
   let selectedSource = '';
+  let selectedIndex = 0;
   let generation = 0;
   let controller = null;
   let loadingPromise = null;
@@ -251,6 +257,7 @@ function reelSection(product, reels) {
     play.setAttribute('aria-label', video.paused ? 'Play selected reel' : 'Pause selected reel');
   }
   function selectReel(index) {
+    selectedIndex = index;
     releaseSource();
     const localSource = reelSource(reels[index]);
     selectedSource = localSource;
@@ -351,6 +358,7 @@ function reelSection(product, reels) {
     if (!video.ended) status.textContent = 'Paused. Press play to continue.';
   });
   video.addEventListener('ended', () => { status.textContent = 'Reel finished. Play it again or choose another reel.'; });
+  video.addEventListener('timeupdate', () => { if (!video.paused && video.currentTime > 0.25 && !document.hidden) metrics?.record('reel-play', {productId:product.id,mediaIndex:selectedIndex}); });
   video.addEventListener('error', () => {
     if (!prepared || disposed) return;
     error.hidden = false;
@@ -366,7 +374,7 @@ function photoSection(product, photos) {
   const title = node('h3', 'section-title', 'Original photos');
   title.id = 'photos-heading';
   section.setAttribute('aria-labelledby', title.id);
-  section.append(title, node('p', 'section-intro', 'Source imagery from the seller’s collection.'));
+  section.append(title, node('p', 'section-intro', 'Explore every angle and take a closer look at the details.'));
   if (!photos.length) {
     section.append(node('p', 'section-intro', 'No still photos are included for this look. See the reels above.'));
     return section;
@@ -375,11 +383,51 @@ function photoSection(product, photos) {
   image.src = photoSource(photos[0]);
   image.alt = `${text(product.title)} — source photo 1 of ${photos.length}`;
   image.decoding = 'async';
+  image.draggable = false;
+  const stage = node('div', 'photo-stage');
+  stage.tabIndex = 0;
+  stage.setAttribute('role', 'group');
+  stage.setAttribute('aria-label', 'Product photo. Use left and right arrow keys to browse.');
+  stage.append(image);
+  const error = node('p', 'photo-error', 'This photo could not load. Choose another photo or try again later.');
+  error.hidden = true;
+  const controls = node('div', 'photo-controls');
+  const previous = node('button', 'button button-secondary photo-previous', '← Previous');
+  const next = node('button', 'button button-secondary photo-next', 'Next →');
+  const enlarge = node('button', 'button button-secondary photo-enlarge', 'View details +');
+  for (const button of [previous, next, enlarge]) button.type = 'button';
+  previous.setAttribute('aria-label', 'Previous product photo');
+  next.setAttribute('aria-label', 'Next product photo');
+  enlarge.setAttribute('aria-pressed', 'false');
+  controls.append(previous, next, enlarge);
   const thumbnails = node('div', 'photo-thumbnails');
   thumbnails.setAttribute('role', 'group');
   thumbnails.setAttribute('aria-label', 'Choose a source photo');
   const count = node('p', 'photo-count', `Photo 1 of ${photos.length}`);
   count.setAttribute('role', 'status');
+  count.setAttribute('aria-live', 'polite');
+  let selected = 0;
+  let zoomed = false;
+  function setZoom(value) {
+    zoomed = value;
+    stage.classList.toggle('is-zoomed', value);
+    enlarge.setAttribute('aria-pressed', String(value));
+    enlarge.textContent = value ? 'Fit photo −' : 'View details +';
+    stage.scrollTop = 0;
+    stage.scrollLeft = 0;
+  }
+  function selectPhoto(index) {
+    if (index < 0 || index >= photos.length) return;
+    selected = index;
+    setZoom(false);
+    error.hidden = true;
+    image.src = photoSource(photos[index]);
+    image.alt = `${text(product.title)} — source photo ${index + 1} of ${photos.length}`;
+    count.textContent = `Photo ${index + 1} of ${photos.length}`;
+    buttons.forEach((item, buttonIndex) => item.setAttribute('aria-pressed', String(buttonIndex === index)));
+    previous.disabled = index === 0;
+    next.disabled = index === photos.length - 1;
+  }
   const buttons = photos.map((photo, index) => {
     const button = node('button');
     button.type = 'button';
@@ -390,16 +438,32 @@ function photoSection(product, photos) {
     thumb.alt = '';
     thumb.loading = 'lazy';
     button.append(thumb);
-    button.addEventListener('click', () => {
-      image.src = photoSource(photo);
-      image.alt = `${text(product.title)} — source photo ${index + 1} of ${photos.length}`;
-      count.textContent = `Photo ${index + 1} of ${photos.length}`;
-      buttons.forEach((item, buttonIndex) => item.setAttribute('aria-pressed', String(buttonIndex === index)));
-    });
+    button.addEventListener('click', () => selectPhoto(index));
     return button;
   });
   thumbnails.append(...buttons);
-  section.append(image, thumbnails, count);
+  previous.hidden = next.hidden = photos.length < 2;
+  previous.addEventListener('click', () => selectPhoto(selected - 1));
+  next.addEventListener('click', () => selectPhoto(selected + 1));
+  enlarge.addEventListener('click', () => setZoom(!zoomed));
+  image.addEventListener('error', () => { error.hidden = false; });
+  image.addEventListener('load', () => { error.hidden = true; });
+  stage.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && zoomed) { event.preventDefault(); event.stopPropagation(); setZoom(false); }
+    else if (!zoomed && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      event.preventDefault(); selectPhoto(selected + (event.key === 'ArrowRight' ? 1 : -1));
+    }
+  });
+  let touchStart;
+  stage.addEventListener('touchstart', event => { const point = event.touches[0]; touchStart = point && {x:point.clientX,y:point.clientY}; }, {passive:true});
+  stage.addEventListener('touchend', event => {
+    const point = event.changedTouches[0], start = touchStart; touchStart = null;
+    if (!start || !point || zoomed) return;
+    const dx = point.clientX - start.x, dy = point.clientY - start.y;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) selectPhoto(selected + (dx < 0 ? 1 : -1));
+  }, {passive:true});
+  section.append(stage, error, thumbnails, controls, count);
+  selectPhoto(0);
   return section;
 }
 
@@ -806,6 +870,7 @@ function tryonSection(product) {
 }
 
 function openProduct(product, trigger) {
+  metrics?.record('product-open', {productId:product.id});
   activeVideoCleanup?.();
   activeVideoCleanup = null;
   activeTryonCleanup?.();
@@ -930,6 +995,7 @@ async function init() {
       option.value = colour;
       return option;
     }));
+    if (isStore) metrics = createMetricsTracker({shopSlug});
     renderProducts();
     if (isStore && location.hash) {
       let id = '';
