@@ -4,6 +4,7 @@ dist/
 .DS_Store
 .env
 .env.*
+.wrangler/
 !.env.example
 platform/hosted/public/
 platform/hosted/server/
