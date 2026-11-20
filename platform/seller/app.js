@@ -328,6 +328,14 @@ function sourcePhotoUrl(value) {
     return url.origin === location.origin && /^\/api\/platform\/media\/[a-f0-9-]{36}$/i.test(url.pathname) && !url.search && !url.hash ? url.href : '';
   } catch { return ''; }
 }
+function sourceImagePlaceholder() {
+  const placeholder = document.createElement('section');
+  placeholder.className = 'saved-source-placeholder';
+  const title = document.createElement('strong'); title.textContent = 'Image unavailable';
+  const description = document.createElement('p'); description.textContent = 'Open the original post to view this garment.';
+  placeholder.append(title, description);
+  return placeholder;
+}
 async function loadSavedSources() {
   if (!state.user || !state.shop || sourcesLoading) return;
   const version = workspaceVersion;
@@ -345,7 +353,11 @@ async function loadSavedSources() {
       const card = document.createElement('article'); card.className = 'saved-source-card';
       const photos = (Array.isArray(source.photos) ? source.photos : []).slice(0, 4);
       const picture = photos.map(photo => sourcePhotoUrl(photo?.url)).find(Boolean);
-      if (picture) { const image = document.createElement('img'); image.src = picture; image.alt = 'Saved Instagram post'; image.loading = 'lazy'; card.append(image); }
+      if (picture) {
+        const image = document.createElement('img'); image.alt = 'Saved Instagram post'; image.loading = 'lazy';
+        image.addEventListener('error', () => image.replaceWith(sourceImagePlaceholder()), { once: true });
+        image.src = picture; card.append(image);
+      } else card.append(sourceImagePlaceholder());
       const copy = document.createElement('div');
       appendText(copy, 'p', `Post ${Number.isInteger(source.order) ? source.order + 1 : ''} · ${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}${source.video ? ' · video saved' : ''}`, 'saved-source-meta');
       if (source.caption) appendText(copy, 'p', String(source.caption).slice(0, 350), 'saved-source-caption');

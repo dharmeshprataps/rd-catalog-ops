@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const VIDEO_CHECK_VERSION = "ffprobe-frames-v1";
+const FRAME_CHECK_VERSION = "ffmpeg-decoded-frame-v1";
 
 export const DEFAULT_INSTAGRAM_RUNTIME = path.join(os.homedir(), "Library", "Application Support", "InstagramMediaQueue");
 export const MAX_POSTS = 100;
@@ -81,7 +82,60 @@ export async function validateLocalVideo(file, { probe = execFileAsync } = {}) {
 }
 
 export function verifiedVideo(video) {
-  return video?.verified === true && video.verification === VIDEO_CHECK_VERSION && video.frameCount >= 6 && video.durationSeconds >= 0.5;
+  return video?.quarantined !== true && video?.verified === true && video.verification === VIDEO_CHECK_VERSION && video.frameCount >= 6 && video.durationSeconds >= 0.5;
+}
+
+/** Only original downloaded photos or decoded pixels may enter a shop catalogue. */
+export function cleanSourcePhoto(image) {
+  return image?.quarantined !== true && /^[A-Za-z0-9][A-Za-z0-9._-]{0,220}$/.test(image?.filename || "") && ["instagram-rendered-media", "instagram-decoded-video-frame"].includes(image?.origin);
+}
+
+async function decodeVideoFrame(file, { timeSeconds, signal } = {}) {
+  const { stdout, stderr } = await execFileAsync(process.env.FFMPEG_BIN || "ffmpeg", ["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", String(timeSeconds), "-i", file, "-frames:v", "1", "-an", "-sn", "-threads", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"], { timeout: 30_000, maxBuffer: 25 * 1024 * 1024, encoding: null, signal });
+  if (stderr?.length) throw new Error("The source video frame could not be decoded cleanly.");
+  return Buffer.from(stdout);
+}
+
+/** Decode the saved MP4, never a browser screenshot that could contain an overlay. */
+export async function extractVerifiedVideoFrames(file, { mediaDirectory = path.dirname(file), shortcode, maxFrames = 3, videoValidator = validateLocalVideo, frameExtractor = decodeVideoFrame, signal } = {}) {
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(shortcode || "") || !Number.isInteger(maxFrames) || maxFrames < 1 || maxFrames > 4) throw new Error("Use a valid source shortcode and 1–4 decoded frames.");
+  checkAbort(signal);
+  const verification = await videoValidator(file);
+  if (!verifiedVideo(verification)) throw new Error("A complete verified source video is required before decoding frames.");
+  const videoBytes = await readFile(file);
+  const videoHash = createHash("sha256").update(videoBytes).digest("hex");
+  const fractions = maxFrames === 1 ? [0.5] : maxFrames === 2 ? [0.2, 0.7] : maxFrames === 3 ? [0.15, 0.5, 0.8] : [0.1, 0.35, 0.6, 0.85];
+  const photos = [], hashes = new Set();
+  await mkdir(mediaDirectory, { recursive: true });
+  for (const fraction of fractions) {
+    checkAbort(signal);
+    const timeSeconds = Number(Math.min(60, verification.durationSeconds * fraction).toFixed(3));
+    const data = Buffer.from(await frameExtractor(file, { timeSeconds, signal }));
+    if (data.length < 24 || data.length > 15 * 1024 * 1024 || !data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new Error("The source video did not yield a valid PNG frame.");
+    const width = data.readUInt32BE(16), height = data.readUInt32BE(20);
+    if (width < 64 || height < 64 || width > 16384 || height > 16384) throw new Error("The decoded source frame dimensions are invalid.");
+    const sha256 = createHash("sha256").update(data).digest("hex");
+    if (hashes.has(sha256)) continue;
+    hashes.add(sha256);
+    const filename = `${shortcode}-decoded-${videoHash.slice(0, 12)}-frame-${String(photos.length + 1).padStart(2, "0")}.png`;
+    await writeFile(path.join(mediaDirectory, filename), data, { mode: 0o600 });
+    photos.push({ filename, sha256, bytes: data.length, width, height, origin: "instagram-decoded-video-frame", verification: FRAME_CHECK_VERSION, sourceVideo: { filename: path.basename(file), sha256: videoHash }, timeSeconds, capturedAt: new Date().toISOString() });
+  }
+  if (!photos.length) throw new Error("The source video yielded no clean decoded frames.");
+  return photos;
+}
+
+/** Runs inside the page: bind media to the requested post, not recommendations. */
+export function inspectInstagramPost(expectedUrl) {
+  const idOf = value => { try { const url = new URL(value, "https://www.instagram.com"); if (url.protocol !== "https:" || !["instagram.com", "www.instagram.com"].includes(url.hostname)) return null; return url.pathname.match(/^(?:\/[A-Za-z0-9._]{1,30})?\/(?:p|reel|tv)\/([A-Za-z0-9_-]+)\/?$/)?.[1] || null; } catch { return null; } };
+  const shortcode = idOf(expectedUrl);
+  const articles = [...document.querySelectorAll("article")];
+  const article = shortcode && articles.find(node => [...node.querySelectorAll("a[href]")].some(link => idOf(link.getAttribute("href")) === shortcode));
+  const meta = property => document.querySelector(`meta[property="${property}"]`)?.content || null;
+  const metaMatches = Boolean(shortcode && [meta("og:url"), document.querySelector('link[rel="canonical"]')?.href].some(value => value && idOf(value) === shortcode));
+  const video = article?.querySelector("video");
+  if (article) article.setAttribute("data-rdai-source-post", shortcode);
+  return { sourceMatched: Boolean(article || metaMatches), sourceSelector: article ? `article[data-rdai-source-post="${shortcode}"]` : null, sourceMatchType: article ? "post-permalink-article" : metaMatches ? "post-canonical-metadata" : null, caption: (article?.querySelector("h1")?.textContent || (metaMatches ? meta("og:description") : "") || "").slice(0, 15000), publishedAt: article?.querySelector("time")?.getAttribute("datetime") || null, video: video?.currentSrc || video?.src || (metaMatches ? meta("og:video") : null), poster: video?.poster || (metaMatches ? meta("og:image") : null) };
 }
 
 function refreshReelPlayback(record, post) {
@@ -137,7 +191,7 @@ export async function downloadAsset(urlValue, { file, maxBytes, signal, expected
 async function assertAccessible(page) {
   const body = (await page.locator("body").innerText().catch(() => "")).slice(0, 12_000);
   const pathname = new URL(page.url()).pathname;
-  if (/\/(challenge|checkpoint|accounts\/login|accounts\/suspended)\//.test(pathname) || /confirm (it.s you|your identity)|unusual activity|automated behavior|try again later|please wait a few minutes|we restrict certain activity|challenge_required/i.test(body)) throw new Error("Instagram access is blocked or requires a login/challenge. Open the existing Instagram session yourself, resolve it normally, then resume. No bypass was attempted.");
+  if (/\/(challenge|checkpoint|accounts\/login|accounts\/suspended)\//.test(pathname) || /confirm (it.s you|your identity)|unusual activity|automated behavior|try again later|please wait a few minutes|we restrict certain activity|challenge_required|never miss a post from|sign up for instagram to stay in the loop/i.test(body)) throw new Error("Instagram access is blocked or requires a login/challenge. Open the existing Instagram session yourself, resolve it normally, then resume. No bypass was attempted.");
   if (/this account is private|sorry, this page isn.t available|page isn.t available|content isn.t available/i.test(body)) throw new Error("This Instagram profile or post is private or unavailable.");
 }
 
@@ -160,7 +214,7 @@ export function pendingItem(post, handle) {
 }
 
 /** Profile display order includes pinned posts; this is never engagement ranking. */
-export async function importInstagramProfile({ root, profileUrl, limit = 100, batchId, runtimeRoot = DEFAULT_INSTAGRAM_RUNTIME, onProgress = () => {}, signal, downloadReels = true, maxCarouselImages = 4, playwrightModule, videoValidator = validateLocalVideo, assetDownloader = downloadAsset } = {}) {
+export async function importInstagramProfile({ root, profileUrl, limit = 100, batchId, runtimeRoot = DEFAULT_INSTAGRAM_RUNTIME, onProgress = () => {}, signal, downloadReels = true, maxCarouselImages = 4, playwrightModule, videoValidator = validateLocalVideo, assetDownloader = downloadAsset, frameExtractor } = {}) {
   const handle = profileHandle(profileUrl);
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_POSTS) throw new Error("Post limit must be an integer between 1 and 100.");
   batchId = validBatchId(batchId || `${handle}-${new Date().toISOString().slice(0, 10)}`);
@@ -172,6 +226,31 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
   if (record.seller.handle?.toLowerCase() !== handle) throw new Error("This batch belongs to a different Instagram profile.");
   record.sourcePosts ||= [];
   record.import = { ...record.import, profileUrl: `https://www.instagram.com/${handle}/`, requestedLimit: limit, order: "profile-display-order", ranking: "Instagram profile order, including pinned posts; not engagement-ranked", status: "running", startedAt: new Date().toISOString() };
+  await writeJson(file, record);
+  // Existing complete videos can repair a screenshot-only checkpoint offline.
+  // No Instagram navigation, login action or account-backed analysis is needed.
+  let localRepairs = 0;
+  for (const post of record.sourcePosts.slice(0, limit)) {
+    if (post.status !== "captured" || post.kind !== "reel" || !verifiedVideo(post.video) || !post.images.some(image => image.origin === "instagram-visible-video-frame")) continue;
+    try {
+      const originals = post.images.filter(image => image.origin !== "instagram-visible-video-frame");
+      const frames = await extractVerifiedVideoFrames(path.join(mediaDirectory, post.video.filename), { mediaDirectory, shortcode: post.shortcode, maxFrames: Math.min(3, 4 - originals.length), videoValidator, frameExtractor, signal });
+      post.rejectedImages = [...(post.rejectedImages || []), ...post.images.filter(image => image.origin === "instagram-visible-video-frame")];
+      post.images = [...originals, ...frames];
+      refreshReelPlayback(record, post);localRepairs += 1;
+    } catch (error) { post.imageWarning = error.message.slice(0, 300); }
+  }
+  if (localRepairs && record.sourcePosts.length >= limit && record.sourcePosts.slice(0, limit).every(post => post.status === "captured")) {
+    const selected = record.sourcePosts.slice(0, limit);
+    record.import.status = "complete"; record.import.completedAt = new Date().toISOString();record.import.captured = selected.length;record.import.discovered = selected.length;
+    if (record.analysis?.status !== "complete") record.items = selected.map(post => pendingItem(post, handle));
+    await writeJson(file, record);
+    const incoming = path.join(root, "workspace", "incoming", `${handle}-${new Date().toISOString().slice(0, 10)}`);
+    const intakeManifest = path.join(incoming, "intake.json");
+    await writeJson(intakeManifest, { seller: record.seller, collection: record.collection, items: selected.filter(post => post.images.length).map(post => ({ source: path.join(mediaDirectory, post.images[0].filename), slug: `${handle}-${post.shortcode}`.toLowerCase(), title: `Unreviewed ${handle} garment ${post.order + 1}`, ...(post.kind === "reel" ? { reelUrl: post.url, reelApproval: "pending" } : {}), observations: ["Visual analysis pending", "Source video frames decoded locally"] })) });
+    await onProgress({ phase: "complete", completed: selected.length, total: selected.length, message: "Replaced legacy browser screenshots with decoded saved-video frames." });
+    return { batchId, handle, imported: selected.length, discovered: selected.length, requested: limit, batchFile: file, intakeManifest, mediaDirectory };
+  }
   await writeJson(file, record);
   const playwright = playwrightModule || await import(pathToFileURL(path.join(runtimeRoot, "node_modules", "playwright", "index.mjs")).href).catch(() => { throw new Error("The existing Instagram browser runtime is not installed. Configure InstagramMediaQueue before importing."); });
   checkAbort(signal);
@@ -210,6 +289,8 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
       checkAbort(signal);
       const wasCaptured = post.status === "captured";
       let repairVideoOnly = false;
+      const legacyFrames = post.images.filter(image => image.origin === "instagram-visible-video-frame");
+      if (legacyFrames.length) { post.rejectedImages = [...(post.rejectedImages || []), ...legacyFrames]; post.images = post.images.filter(image => image.origin !== "instagram-visible-video-frame"); }
       if (wasCaptured) {
         if (post.kind !== "reel" || !downloadReels) continue;
         if (post.video) {
@@ -217,6 +298,7 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
             const verification = await videoValidator(path.join(mediaDirectory, post.video.filename));
             Object.assign(post.video, verification);
             post.videoCheckVersion = VIDEO_CHECK_VERSION;
+            if (legacyFrames.length && !post.video.quarantined) post.images.push(...await extractVerifiedVideoFrames(path.join(mediaDirectory, post.video.filename), { mediaDirectory, shortcode: post.shortcode, maxFrames: Math.min(3, 4 - post.images.length), videoValidator, frameExtractor, signal }));
             refreshReelPlayback(record, post);
             await writeJson(file, record);
             continue;
@@ -232,24 +314,19 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
         repairVideoOnly = true;
       }
       await onProgress({ phase: "capturing", completed, total: selected.length, message: `Collecting source post ${post.order + 1} of ${selected.length}.` });
-      let visibleVideoUrl = null;
-      const observeResponse = (response) => { if ((response.headers()["content-type"] || "").startsWith("video/mp4") && mediaUrl(response.url())) visibleVideoUrl ||= response.url(); };
-      page.on("response", observeResponse);
       try {
         await page.goto(post.url, { waitUntil: "domcontentloaded", timeout: 60_000 });
         await page.waitForTimeout(1500);
         await assertAccessible(page);
-        const details = await page.evaluate(() => {
-          const article = document.querySelector("article") || document.querySelector("main") || document.body;
-          return { caption: (article.querySelector("h1")?.textContent || document.querySelector('meta[property="og:description"]')?.content || "").slice(0, 15000), publishedAt: article.querySelector("time")?.getAttribute("datetime") || null, video: article.querySelector("video")?.currentSrc || article.querySelector("video")?.src || document.querySelector('meta[property="og:video"]')?.content || null };
-        });
+        const details = await page.evaluate(inspectInstagramPost, post.url);
+        if (!details.sourceMatched) throw new Error("The requested source post could not be matched to its media. No recommendation media was saved.");
         post.caption = details.caption;
         post.publishedAt = details.publishedAt;
         const imageUrls = new Set();
         const imageHashes = new Set(post.images.map((image) => image.sha256));
-        for (let slide = 0; !repairVideoOnly && slide < Math.min(4, maxCarouselImages); slide += 1) {
+        for (let slide = 0; !repairVideoOnly && details.sourceSelector && slide < Math.min(4, maxCarouselImages); slide += 1) {
           checkAbort(signal);
-          const sourceContainer = await page.locator("article").count() ? page.locator("article").first() : page.locator("main").first();
+          const sourceContainer = page.locator(details.sourceSelector);
           const image = await sourceContainer.locator("img").evaluateAll((images) => images.map((element) => {
             const bounds = element.getBoundingClientRect();
             const area = Math.max(0, Math.min(bounds.right, innerWidth) - Math.max(bounds.left, 0)) * Math.max(0, Math.min(bounds.bottom, innerHeight) - Math.max(bounds.top, 0));
@@ -261,62 +338,44 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
             const metadata = await assetDownloader(image.src, { file: path.join(mediaDirectory, filename), maxBytes: 15 * 1024 * 1024, signal, expectedType: "image/" });
             if (!imageHashes.has(metadata.sha256)) {
               imageHashes.add(metadata.sha256);
-              post.images.push({ filename, width: image.width, height: image.height, ...metadata, origin: "instagram-rendered-media", capturedAt: new Date().toISOString() });
+              post.images.push({ filename, width: image.width, height: image.height, ...metadata, origin: "instagram-rendered-media", sourcePostId: post.id, sourceVerification: details.sourceMatchType, capturedAt: new Date().toISOString() });
             }
           }
           // Never click Instagram's global next-post navigation or recommended posts.
-          const next = page.locator("article").first().getByRole("button", { name: "Next", exact: true }).first();
+          const next = sourceContainer.getByRole("button", { name: "Next", exact: true }).first();
           if (!await next.isVisible().catch(() => false)) break;
           await next.click({ timeout: 3000 }); await page.waitForTimeout(600);
         }
-        // Some Reels expose a video but no poster image. Capture visible source frames,
-        // retaining timestamps, rather than silently discarding the Reel from analysis.
-        if (!repairVideoOnly && post.kind === "reel" && post.images.length < 3) {
-          const sourceContainer = await page.locator("article").count() ? page.locator("article").first() : page.locator("main").first();
-          const videos = sourceContainer.locator("video");
-          const video = videos.first();
-          if (await video.isVisible().catch(() => false)) {
-            const duration = await video.evaluate((element) => Number.isFinite(element.duration) ? element.duration : 0).catch(() => 0);
-            for (const fraction of duration > 2 ? [0.15, 0.5, 0.8] : [0]) {
-              checkAbort(signal);
-              if (post.images.length >= 4) break;
-              const timeSeconds = Math.min(60, duration * fraction);
-              if (timeSeconds > 0) {
-                await video.evaluate((element, timestamp) => { element.pause(); element.currentTime = timestamp; }, timeSeconds).catch(() => {});
-                await page.waitForTimeout(450);
-              }
-              const data = await video.screenshot({ type: "png", timeout: 5000 });
-              const sha256 = createHash("sha256").update(data).digest("hex");
-              if (imageHashes.has(sha256)) continue;
-              const filename = `${post.shortcode}-frame-${String(post.images.length + 1).padStart(2, "0")}.png`;
-              await writeFile(path.join(mediaDirectory, filename), data, { mode: 0o600 });
-              imageHashes.add(sha256);
-              post.images.push({ filename, sha256, bytes: data.length, origin: "instagram-visible-video-frame", timeSeconds, capturedAt: new Date().toISOString() });
-            }
-          }
+        if (!repairVideoOnly && !post.images.length && details.poster && mediaUrl(details.poster)) {
+          const filename = `${post.shortcode}-poster.jpg`;
+          const metadata = await assetDownloader(details.poster, { file: path.join(mediaDirectory, filename), maxBytes: 15 * 1024 * 1024, signal, expectedType: "image/" });
+          post.images.push({ filename, ...metadata, origin: "instagram-rendered-media", sourcePostId: post.id, sourceVerification: details.sourceMatchType, capturedAt: new Date().toISOString() });
         }
         if (post.kind === "reel" && downloadReels) {
-          const videoUrl = fullInstagramVideoUrl(details.video) || fullInstagramVideoUrl(visibleVideoUrl);
+          const videoUrl = fullInstagramVideoUrl(details.video);
           if (videoUrl) {
             try {
               const filename = `${post.shortcode}.mp4`;
               const metadata = await assetDownloader(videoUrl, { file: path.join(mediaDirectory, filename), maxBytes: 80 * 1024 * 1024, signal, expectedType: "video/" });
               const verification = await videoValidator(path.join(mediaDirectory, filename));
-              post.video = { filename, ...metadata, ...verification, origin: "instagram-browser-response", sourceUrl: post.url, capturedAt: new Date().toISOString() };
+              post.video = { filename, ...metadata, ...verification, origin: "instagram-browser-response", sourceUrl: post.url, sourcePostId: post.id, sourceVerification: details.sourceMatchType, capturedAt: new Date().toISOString() };
               delete post.videoWarning;
             } catch (error) { post.video = null; post.videoWarning = error.message.slice(0, 300); }
           } else post.videoWarning = "Instagram exposed no downloadable video in this session. Original Reel embed remains available.";
           post.videoCheckVersion = VIDEO_CHECK_VERSION;
           post.videoCheckedAt = new Date().toISOString();
         }
-        if (!post.images.length) throw new Error("No suitable garment source image was visible in this post.");
+        if (verifiedVideo(post.video) && post.images.length < 3) {
+          try { post.images.push(...await extractVerifiedVideoFrames(path.join(mediaDirectory, post.video.filename), { mediaDirectory, shortcode: post.shortcode, maxFrames: Math.min(3, 4 - post.images.length), videoValidator, frameExtractor, signal })); }
+          catch (error) { post.imageWarning = error.message.slice(0, 300); }
+        }
+        if (!post.images.length) post.imageWarning = "No clean original photo or decoded video frame is available. The original post link is retained for review.";
         post.status = "captured"; post.capturedAt = new Date().toISOString(); delete post.error; completed += wasCaptured ? 0 : 1;
       } catch (error) {
         if (signal?.aborted || /Target (?:page|context|browser).*closed|browser has been closed|browser.*disconnected|Connection closed/i.test(error.message)) throw new Error("Instagram import interrupted. Saved source posts and images can be resumed.");
         if (/blocked|private|unavailable|challenge|signed out/i.test(error.message)) throw error;
         post.status = "capture-failed"; post.error = error.message.slice(0, 500);
       } finally {
-        page.off("response", observeResponse);
         refreshReelPlayback(record, post);
         record.sourcePosts = [...posts.values()];
         if (record.analysis?.status !== "complete") record.items = selected.filter((entry) => entry.status === "captured").map((entry) => pendingItem(entry, handle));
@@ -329,7 +388,7 @@ export async function importInstagramProfile({ root, profileUrl, limit = 100, ba
     record.status = record.analysis?.status === "complete" ? record.status : "needs-analysis";
     await writeJson(file, record);
     const incoming = path.join(root, "workspace", "incoming", `${handle}-${new Date().toISOString().slice(0, 10)}`);
-    await writeJson(path.join(incoming, "intake.json"), { seller: record.seller, collection: record.collection, items: selected.filter((post) => post.status === "captured").map((post) => ({ source: path.join(mediaDirectory, post.images[0].filename), slug: `${handle}-${post.shortcode}`.toLowerCase(), title: `Unreviewed ${handle} garment ${post.order + 1}`, ...(post.kind === "reel" ? { reelUrl: post.url, reelApproval: "pending" } : {}), observations: ["Visual analysis pending", "Garment shape requires visual review", "Source imported from Instagram"] })) });
+    await writeJson(path.join(incoming, "intake.json"), { seller: record.seller, collection: record.collection, items: selected.filter((post) => post.status === "captured" && post.images.length).map((post) => ({ source: path.join(mediaDirectory, post.images[0].filename), slug: `${handle}-${post.shortcode}`.toLowerCase(), title: `Unreviewed ${handle} garment ${post.order + 1}`, ...(post.kind === "reel" ? { reelUrl: post.url, reelApproval: "pending" } : {}), observations: ["Visual analysis pending", "Garment shape requires visual review", "Source imported from Instagram"] })) });
     await onProgress({ phase: "complete", completed: record.import.captured, total: selected.length, message: `Saved ${record.import.captured} source posts. Ready for ChatGPT visual grouping.` });
     return { batchId, handle, imported: record.import.captured, discovered: selected.length, requested: limit, batchFile: file, intakeManifest: path.join(incoming, "intake.json"), mediaDirectory };
   } catch (error) {

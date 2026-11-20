@@ -47,6 +47,37 @@ export async function handleCapturedSourceUpload(request,env,jobId,now=Date.now(
   return Response.json({saved:records.length,totalCaptured:saved.length},{headers:{'cache-control':'private, no-store','x-content-type-options':'nosniff'}});
 }
 
+/** Replace a bad capture explicitly; immutable upload retries never overwrite media. */
+export async function handleCapturedSourcePhotoRepair(request,env,jobId){
+  if(request.method!=='POST'||!UUID.test(jobId||''))fail(404,'Import not found.');
+  const input=await readBody(request);strictObject(input,['claimToken','sourcePostId','expectedPhotoMediaIds','photoMediaIds','expectedVideoMediaId','videoMediaId']);
+  const validIds=value=>Array.isArray(value)&&value.length<=4&&new Set(value).size===value.length&&value.every(id=>UUID.test(id));
+  const videoChange=Object.hasOwn(input,'videoMediaId'),expectedVideo=Object.hasOwn(input,'expectedVideoMediaId');
+  const nullableId=value=>value===null||UUID.test(value||'');
+  if(!UUID.test(input.claimToken||'')||!SOURCE.test(input.sourcePostId||'')||!validIds(input.expectedPhotoMediaIds)||!validIds(input.photoMediaIds)||videoChange!==expectedVideo||videoChange&&(!nullableId(input.videoMediaId)||!nullableId(input.expectedVideoMediaId)))fail(400,'Use one captured source and up to four replacement photos. Send both video fields when replacing or removing a video.');
+  const liveJob=()=>first(env,"SELECT j.* FROM instagram_import_jobs j WHERE j.id=? AND j.claim_token=? AND j.status IN ('collecting','analyzing','applying','completed','failed') AND NOT EXISTS(SELECT 1 FROM outreach_prospects p WHERE p.shop_id=j.shop_id AND p.import_request_id=j.request_id AND p.revoked_at IS NOT NULL)",jobId,input.claimToken);
+  const job=await liveJob();if(!job)fail(409,'This capture claim is no longer available.');
+  const row=await first(env,'SELECT * FROM instagram_captured_posts WHERE job_id=? AND shop_id=? AND source_post_id=?',job.id,job.shop_id,input.sourcePostId);
+  if(!row)fail(404,'Captured source not found.');
+  const placeholders=input.photoMediaIds.map(()=>'?').join(',');
+  const photoCheck=input.photoMediaIds.length?`(SELECT COUNT(DISTINCT a.media_id) FROM instagram_import_assets a JOIN media m ON m.id=a.media_id AND m.shop_id=? WHERE a.job_id=? AND a.ready=1 AND m.kind='photo' AND m.id IN (${placeholders}))=?`:'1=1';
+  const photoArgs=input.photoMediaIds.length?[job.shop_id,job.id,...input.photoMediaIds,input.photoMediaIds.length]:[];
+  const videoId=videoChange?input.videoMediaId:row.video_media_id;
+  const videoCheck=videoChange&&videoId!==null?"EXISTS(SELECT 1 FROM instagram_import_assets a JOIN media m ON m.id=a.media_id AND m.shop_id=? WHERE a.job_id=? AND a.ready=1 AND m.kind='video' AND m.id=?)":'1=1';
+  const videoArgs=videoChange&&videoId!==null?[job.shop_id,job.id,videoId]:[];
+  if(!await first(env,`SELECT 1 AS ready WHERE ${photoCheck} AND ${videoCheck}`,...photoArgs,...videoArgs))fail(400,'Use ready media of the correct kind captured by this exact import.');
+  const photoJSON=JSON.stringify(input.photoMediaIds),sameMedia=JSON.stringify(photoIds(row))===photoJSON&&row.video_media_id===videoId;
+  if(!sameMedia&&(JSON.stringify(photoIds(row))!==JSON.stringify(input.expectedPhotoMediaIds)||videoChange&&row.video_media_id!==input.expectedVideoMediaId))fail(409,'The captured source media changed. Refresh before repairing it.');
+  const source={sourcePostId:row.source_post_id,url:row.source_url,position:row.position,caption:row.caption,photoMediaIds:input.photoMediaIds,videoMediaId:videoId};
+  const inputHash=await digest(JSON.stringify(source));
+  // The source revision, its live claim and replacement assets are checked by
+  // one statement, so cancellation, withdrawal or another repair fences it.
+  if(!sameMedia)await env.DB.prepare(`UPDATE instagram_captured_posts SET photo_media_ids_json=?,video_media_id=?,input_hash=? WHERE id=? AND job_id=? AND shop_id=? AND input_hash=? AND photo_media_ids_json=? AND video_media_id IS ? AND EXISTS(SELECT 1 FROM instagram_import_jobs j WHERE j.id=? AND j.shop_id=? AND j.claim_token=? AND j.status IN ('collecting','analyzing','applying','completed','failed')) AND NOT EXISTS(SELECT 1 FROM outreach_prospects p WHERE p.shop_id=? AND p.import_request_id=? AND p.revoked_at IS NOT NULL) AND ${photoCheck} AND ${videoCheck}`).bind(photoJSON,videoId,inputHash,row.id,job.id,job.shop_id,row.input_hash,row.photo_media_ids_json,row.video_media_id,job.id,job.shop_id,input.claimToken,job.shop_id,job.request_id,...photoArgs,...videoArgs).run();
+  const saved=await first(env,'SELECT photo_media_ids_json,video_media_id,input_hash FROM instagram_captured_posts WHERE id=? AND job_id=?',row.id,job.id);
+  if(!await liveJob()||saved?.photo_media_ids_json!==photoJSON||saved?.video_media_id!==videoId||(!sameMedia&&saved?.input_hash!==inputHash))fail(409,'This capture changed or was withdrawn before the repair finished.');
+  return Response.json({repaired:true,sourcePostId:row.source_post_id,photoMediaIds:input.photoMediaIds,...(videoChange?{videoMediaId:videoId}:{})},{headers:{'cache-control':'private, no-store','x-content-type-options':'nosniff'}});
+}
+
 /** Authenticated shop projection; raw source content is never an editing command. */
 export async function listStoredInstagramSources(env,shop){
   const rows=await all(env,'SELECT c.*,j.status AS import_status FROM instagram_captured_posts c JOIN instagram_import_jobs j ON j.id=c.job_id AND j.shop_id=c.shop_id WHERE c.shop_id=? ORDER BY c.captured_at DESC,c.position,c.id LIMIT 300',shop.id);

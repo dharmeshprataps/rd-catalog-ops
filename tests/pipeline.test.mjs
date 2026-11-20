@@ -226,7 +226,7 @@ test("resume probes every captured Reel and repairs tiny and large fragments wit
   const page = {
     goto: async (url) => { currentUrl = url; visited.push(url); }, waitForTimeout: async () => {}, url: () => currentUrl,
     locator: (selector) => { assert.equal(selector, "body", "repair must not recapture or inspect source images"); return { innerText: async () => "Fixture source" }; },
-    on: () => {}, off: () => {}, evaluate: async () => ({ caption: "Caption", publishedAt: null, video: `https://scontent.cdninstagram.com/${currentUrl.split("/").filter(Boolean).at(-1)}.mp4?bytestart=0&byteend=79&oh=keep-signature` })
+    on: () => {}, off: () => {}, evaluate: async () => ({ sourceMatched: true, sourceMatchType: "post-canonical-metadata", caption: "Caption", publishedAt: null, video: `https://scontent.cdninstagram.com/${currentUrl.split("/").filter(Boolean).at(-1)}.mp4?bytestart=0&byteend=79&oh=keep-signature` })
   };
   const playwrightModule = { chromium: { launchPersistentContext: async () => ({ pages: () => [page], close: async () => {} }) } };
   const videoValidator = async (filename) => {

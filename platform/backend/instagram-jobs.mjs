@@ -9,7 +9,7 @@ import { provisionSeller } from './seller-bootstrap.mjs';
 import { resolveSellerIdentity, createSellerInvite, assignSellerInvite, revokeSellerMembership } from './seller-auth.mjs';
 import { resolveAccessibleShop } from './shop-access.mjs';
 import { handleOutreachCommand, recordProspectProduct } from './outreach-prospects.mjs';
-import { handleCapturedSourceUpload } from './instagram-captures.mjs';
+import { handleCapturedSourceUpload, handleCapturedSourcePhotoRepair } from './instagram-captures.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const ACTIVE=['queued','collecting','analyzing','applying'];
@@ -158,10 +158,12 @@ async function complete(request,env,id,now,options){
 async function assetUpload(request,env,id,now){
   if(!/^multipart\/form-data\s*;/i.test(request.headers.get('content-type')||''))fail(415,'Upload an import asset using multipart form data.');if(!env.BUCKET?.put)fail(503,'Media storage is unavailable.');
   const raw=await bytes(request,MAX_ASSET+65536);let form;try{form=await new Response(raw,{headers:{'content-type':request.headers.get('content-type')}}).formData();}catch{fail(400,'Invalid import asset upload.');}
-  const entries=[...form.entries()],capture=form.get('purpose')==='source-capture';if(entries.length!==(capture?4:3)||entries.some(([key])=>!['claimToken','assetKey','file',...(capture?['purpose']:[])].includes(key))||new Set(entries.map(([key])=>key)).size!==entries.length)fail(400,'Send one claim token, asset key and file.');
+  const entries=[...form.entries()],capture=form.get('purpose')==='source-capture';if((capture?![4,5].includes(entries.length):![3,4].includes(entries.length))||entries.some(([key])=>!['claimToken','assetKey','file','photoOrigin',...(capture?['purpose']:[])].includes(key))||new Set(entries.map(([key])=>key)).size!==entries.length)fail(400,'Send one claim token, asset key and file, plus photo provenance where required.');
   const token=form.get('claimToken'),assetKey=form.get('assetKey'),file=form.get('file');if(!UUID.test(assetKey||'')||!file||typeof file==='string')fail(400,'Invalid import asset.');
   const state=await claimed(env,id,token);if(!state.active&&!(capture&&state.job.status==='failed'))return json({cancelled:true},409);
   const data=new Uint8Array(await file.arrayBuffer()),type=validateMediaBytes(data),contentHash=await hash(data);
+  if(type.kind==='photo'&&!['instagram-rendered-media','instagram-decoded-video-frame'].includes(form.get('photoOrigin')))fail(400,'Source photos must come from downloaded Instagram media or decoded video frames; browser screenshots are not accepted.');
+  if(type.kind!=='photo'&&form.has('photoOrigin'))fail(400,'Photo provenance belongs only to captured photos.');
   let receipt=await first(env,'SELECT a.*,m.object_key,m.mime_type,m.byte_size,m.kind FROM instagram_import_assets a JOIN media m ON m.id=a.media_id WHERE a.job_id=? AND a.asset_key=?',id,assetKey);
   if(receipt&&receipt.content_hash!==contentHash)fail(409,'This asset key already contains different media.');
   if(!receipt){
@@ -209,8 +211,8 @@ async function worker(request,env,path,now,options){
     const claimToken=crypto.randomUUID(),job=await first(env,"UPDATE instagram_import_jobs SET status='collecting',claim_token=?,started_at=?,updated_at=? WHERE id=? AND status='queued' AND NOT EXISTS(SELECT 1 FROM instagram_import_jobs WHERE status IN ('collecting','analyzing','applying')) AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE started_at>?)<5 RETURNING *",claimToken,now,now,queued.id,now-DAY);
     return json({job:job?{id:job.id,requestId:job.request_id,claimToken,shopSlug:queued.slug,profileUrl:job.profile_url,limit:job.post_limit}:null});
   }
-  const match=/^jobs\/([^/]+)\/(progress|assets|sources|complete|fail)$/.exec(path);if(!match)fail(404,'Worker command not found.');
-  const [,id,action]=match;if(action==='assets')return assetUpload(request,env,id,now);if(action==='sources')return handleCapturedSourceUpload(request,env,id,now);if(action==='complete')return complete(request,env,id,now,options);
+  const match=/^jobs\/([^/]+)\/(progress|assets|sources|sources\/repair|complete|fail)$/.exec(path);if(!match)fail(404,'Worker command not found.');
+  const [,id,action]=match;if(action==='assets')return assetUpload(request,env,id,now);if(action==='sources')return handleCapturedSourceUpload(request,env,id,now);if(action==='sources/repair')return handleCapturedSourcePhotoRepair(request,env,id);if(action==='complete')return complete(request,env,id,now,options);
   const data=await body(request);strictObject(data,action==='progress'?['claimToken','stage','collected','analyzed','total','message']:['claimToken','error']);const state=await claimed(env,id,data.claimToken,{applying:true});
   if(!state.active)return json({job:view(state.job),cancelled:true});
   if(action==='fail'){

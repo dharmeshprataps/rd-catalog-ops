@@ -25,7 +25,7 @@ async function fixture(t){
  await shop();await bridge('heartbeat',{available:true});
  async function create(data=input(),opts={}){const r=await request('',{method:'POST',data,...opts});assert.equal(r.status,201,await r.clone().text());return(await r.json()).job;}
  async function claim(){const r=await bridge('claim');assert.equal(r.status,200,await r.clone().text());return(await r.json()).job;}
- const asset=async(job,{assetKey=randomUUID(),bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP8z0AaYCJR/aiGUQ1DwwAAQWMBH6pE20QAAAAASUVORK5CYII=','base64')}={})=>{const body=new FormData();body.set('claimToken',job.claimToken);body.set('assetKey',assetKey);body.set('file',new Blob([bytes],{type:'image/png'}),'file.png');return request(`bridge/jobs/${job.id}/assets`,{method:'POST',user:null,origin:null,headers:{authorization:`Bearer ${secret}`},body});};
+ const asset=async(job,{assetKey=randomUUID(),bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP8z0AaYCJR/aiGUQ1DwwAAQWMBH6pE20QAAAAASUVORK5CYII=','base64')}={})=>{const body=new FormData();body.set('claimToken',job.claimToken);body.set('assetKey',assetKey);if(bytes[0]===137)body.set('photoOrigin','instagram-rendered-media');body.set('file',new Blob([bytes],{type:'image/png'}),'file.png');return request(`bridge/jobs/${job.id}/assets`,{method:'POST',user:null,origin:null,headers:{authorization:`Bearer ${secret}`},body});};
  return{db,env,repository,options,request,platform,bridge,shop,create,claim,asset,objects,now:()=>time,setTime(value){time=value;},setFailPut(value){failPut=value;},resetQueries(){queryCount=0;},get queryCount(){return queryCount;}};
 }
 

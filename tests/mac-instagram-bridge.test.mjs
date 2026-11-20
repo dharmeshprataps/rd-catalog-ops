@@ -34,6 +34,14 @@ async function fixture(t,{job=claim(),localStatus='complete',available=true,comp
         batch.items=Array.from({length:productCount},(_,index)=>{const post=batch.sourcePosts[Math.floor(index/4)],unit=index%4+1;return {...structuredClone(template),id:`product-${index}`,source:{sourcePostIds:[post.id],sourceUnitIds:[`${post.id}:${unit}`]},media:[{kind:'source-photo',filename:'cover.png'},{kind:'instagram-reel',url:post.url,sourcePostId:post.id}]};});
       }
       await transformBatch?.(batch,directory);
+      // Fixture media declares the same original-photo provenance as the importer.
+      for(const post of batch.sourcePosts){
+        post.images??=[];
+        for(const item of batch.items.filter(item=>item.source?.sourcePostIds?.includes(post.id)))for(const entry of item.media.filter(entry=>entry.kind==='source-photo')){
+          if(!post.images.some(image=>image.filename===entry.filename))post.images.push({filename:entry.filename,origin:entry.origin||'instagram-rendered-media'});
+        }
+        for(const image of post.images)image.origin??='instagram-rendered-media';
+      }
       await writeFile(path.join(directory,'batch.json'),JSON.stringify(batch));return locals.get(id);
     },
     async getJob(id){if(!locals.has(id))throw new Error('not found');return locals.get(id);},
@@ -77,6 +85,17 @@ test('saved sources can be recovered after analysis fails without repeating acco
   assert.equal((await f.bridge.captureSavedJob(f.job.id)).status,'captured');
   assert.equal(f.starts.length,1);
   assert.equal(f.calls.filter(call=>call.endpoint.endsWith('/sources')).length,1);
+});
+test('browser screenshots never upload through source capture or grouped product export',async t=>{
+ const f=await fixture(t,{transformBatch:async batch=>{
+  batch.import={status:'complete'};
+  Object.assign(batch.sourcePosts[0],{status:'captured',caption:'A post behind a sign-up overlay',images:[{filename:'cover.png',origin:'instagram-visible-video-frame'}]});
+ },fetchOverride:({endpoint})=>endpoint.endsWith('/sources')?Response.json({saved:1,totalCaptured:1}):undefined});
+ assert.equal((await f.bridge.runOnce()).status,'completed');
+ assert.equal(f.calls.filter(call=>call.endpoint.endsWith('/assets')).length,0);
+ assert.deepEqual(f.calls.find(call=>call.endpoint.endsWith('/sources')).body.sources[0].photoMediaIds,[]);
+ const completed=f.calls.find(call=>call.endpoint.endsWith('/complete')).body;
+ assert.deepEqual(completed.assets[0].photoMediaIds,[]);assert.equal(completed.assets[0].coverMediaId,null);assert.equal(completed.mediaWarning,true);
 });
 test('profile claims validate host and limits before any account-backed call',async t=>{
   for(const profileUrl of ['https://evil.example/seller/','http://instagram.com/seller/','https://instagram.com/p/ABCDE12/','https://user:pass@instagram.com/seller/']){const f=await fixture(t,{job:claim({profileUrl})});await assert.rejects(f.bridge.runOnce());assert.equal(f.starts.length,0);}
