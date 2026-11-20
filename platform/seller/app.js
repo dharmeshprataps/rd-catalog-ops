@@ -168,6 +168,9 @@ async function start() {
   clearSavedSources();
   try {
     if (!sellerRoute) throw new Error('This seller workspace link is invalid.');
+    // A new private access link is redeemed through the email/password form,
+    // even if this browser already has another account or shop selected.
+    if (inviteToken) { show('#loading-screen', false); show('#signin-screen'); show('#auth-invite-note'); return; }
     const data = await api('/session');
     if (version !== workspaceVersion) return;
     state.user = data.user || null;
