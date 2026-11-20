@@ -78,6 +78,47 @@ test('demo media keeps safe filenames and cannot point at private paths', () => 
   assert.throws(() => validateStorefront(video, { mode: 'demo' }), StorefrontContractError);
 });
 
+const previewToken='a1'.repeat(32);
+const previewExpected={mode:'preview',previewToken};
+const previewMedia=`/api/storefront/v1/previews/${previewToken}/media/12345678-1234-4234-8234-123456789abc`;
+function previewFixture(){
+  const value=fixture();
+  value.mode='preview';value.shop.slug='outreach-sample';value.capabilities.tryOn.available=false;
+  value.products[0].photos=[{url:previewMedia}];
+  value.products[0].reels=[{mediaUrl:previewMedia,url:'https://www.instagram.com/reel/AbC_123/',mixedProducts:false}];
+  return value;
+}
+
+test('prepared previews require the URL-selected mode and an exact same-preview media scope',()=>{
+  const value=previewFixture();
+  assert.equal(validateStorefront(value,previewExpected),value);
+  for(const previewToken of ['', 'x'.repeat(64), 'A1'.repeat(32), 'a'.repeat(63)])assert.throws(()=>validateStorefront(value,{mode:'preview',previewToken}),StorefrontContractError);
+  assert.throws(()=>validateStorefront(value,{mode:'demo'}),StorefrontContractError);
+  for(const path of [media, previewMedia.replace('a1','b2'),previewMedia.toUpperCase(),`${previewMedia}?token=other`,`${previewMedia}#fragment`,`https://other.example${previewMedia}`,'/api/storefront/v1/previews/../private/media/12345678-1234-4234-8234-123456789abc']){
+    const photo=previewFixture();photo.products[0].photos[0].url=path;
+    assert.throws(()=>validateStorefront(photo,previewExpected),StorefrontContractError);
+    const reel=previewFixture();reel.products[0].reels[0].mediaUrl=path;
+    assert.throws(()=>validateStorefront(reel,previewExpected),StorefrontContractError);
+  }
+  const filename=previewFixture();filename.products[0].photos=[{filename:'private.jpg'}];
+  assert.throws(()=>validateStorefront(filename,previewExpected),StorefrontContractError);
+});
+
+test('prepared previews cannot enable contacts, try-on, unconfirmed commerce or extra behavior',()=>{
+  const contact=previewFixture();contact.shop.whatsappNumber='919876543210';
+  assert.throws(()=>validateStorefront(contact,previewExpected),StorefrontContractError);
+  const tryon=previewFixture();tryon.capabilities.tryOn.available=true;
+  assert.throws(()=>validateStorefront(tryon,previewExpected),StorefrontContractError);
+  for(const key of ['price','sizes','fabric','work','availability']){
+    const value=previewFixture();value.products[0][key]='Unverified commercial claim';
+    assert.throws(()=>validateStorefront(value,previewExpected),StorefrontContractError);
+  }
+  const markup=previewFixture();markup.html='<script>custom</script>';
+  assert.throws(()=>validateStorefront(markup,previewExpected),StorefrontContractError);
+  const empty=previewFixture();empty.products=[];empty.shop.description='The import is queued.';
+  assert.equal(validateStorefront(empty,previewExpected),empty,'an in-progress preview may be empty without pretending to be complete');
+});
+
 test('resource caps accept 500 products and reject excess products or media references', () => {
   const data = fixture();
   data.products = Array.from({ length: STOREFRONT_LIMITS.products }, (_, index) => ({ ...structuredClone(data.products[0]), id: `product-${index}` }));

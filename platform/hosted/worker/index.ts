@@ -5,6 +5,7 @@ import { handlePlatformRequest } from '../server/service.mjs';
 import { handleTryonRequest } from '../server/tryon-queue.mjs';
 import { handleInstagramImportRequest } from '../server/instagram-jobs.mjs';
 import { handleStorefrontRequest } from '../server/storefront-bff.mjs';
+import { handleProspectPreview } from '../server/outreach-prospects.mjs';
 import { handleInsightsRequest } from '../server/insights.mjs';
 import { demoCatalogue } from '../server/demo-catalogue.mjs';
 
@@ -33,6 +34,7 @@ const worker = {
       const path = new URL(request.url).pathname;
       // These bounded standard Request handlers own their upload parsing. Do not
       // feed video multipart bodies through React's progressive-action parser.
+      if (path.startsWith('/api/storefront/v1/previews/')) return handleProspectPreview(request, env);
       if (path.startsWith('/api/storefront/')) return handleStorefrontRequest(request, env, { demoCatalogue });
       if (path === '/api/platform/metrics/events' || path === '/api/platform/insights') return handleInsightsRequest(request, env);
       if (path.startsWith('/api/platform/instagram-imports')) return handleInstagramImportRequest(request, env);

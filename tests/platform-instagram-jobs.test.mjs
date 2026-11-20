@@ -33,13 +33,13 @@ test('profile URL validation rejects posts, foreign targets and credential-beari
  assert.deepEqual(instagramProfile('https://instagram.com/My.Shop/?utm=tracking'),{handle:'my.shop',url:'https://www.instagram.com/my.shop/'});
  for(const value of ['@myshop','https://instagram.com/reel/Abc123/','https://evil.test/name/','http://instagram.com/shop','https://instagram.com:444/shop','https://u:p@instagram.com/shop','https://instagram.com/accounts/','https://instagram.com/shop/other','https://instagram.com/%2e%2e/'])assert.throws(()=>instagramProfile(value));
 });
-test('seller jobs require sign-in, own shop, same-origin JSON and operator approval',async(t)=>{
+test('seller jobs require sign-in, own shop and same origin without per-shop approval',async(t)=>{
  const f=await fixture(t);assert.equal((await f.request('',{user:null})).status,401);assert.equal((await f.request('',{user:'unknown'})).status,404);
  for(const origin of [null,'https://evil.test','null'])assert.equal((await f.request('',{method:'POST',data:input(),origin})).status,403);
  assert.equal((await f.request('',{method:'POST',data:input(),headers:{'sec-fetch-site':'cross-site'}})).status,403);
  const result=await(await f.request()).json();assert.equal(result.capability.available,true);assert.equal(result.capability.approved,true);assert.equal(result.capability.workerOnline,true);assert.equal(result.jobs.length,0);
- f.env.INSTAGRAM_ALLOWED_SHOPS='';const denied=await f.request('',{method:'POST',data:input()});assert.equal(denied.status,503);assert.match((await denied.json()).error,/approve/);
- assert.equal((await(await f.request()).json()).capability.requiresApproval,true);
+ f.env.INSTAGRAM_ALLOWED_SHOPS='';const allowed=await f.request('',{method:'POST',data:input()});assert.equal(allowed.status,201);const job=(await allowed.json()).job;
+ assert.equal((await(await f.request()).json()).capability.requiresApproval,false);await f.request(`${job.id}/cancel`,{method:'POST',data:{}});
  f.env.INSTAGRAM_ALLOWED_SHOPS='test-shop';f.setTime(f.now()+46000);assert.equal((await(await f.request()).json()).capability.workerOnline,false);assert.equal((await f.request('',{method:'POST',data:input()})).status,503);
 });
 test('validated bounded requests reject commercial facts, unsafe URLs and shape injection before writes',async(t)=>{
@@ -127,9 +127,10 @@ test('bounded completion chunks resume with identical results and preserve manua
  let secondFinal;for(let i=0;i<6;i++)secondFinal=await(await f.bridge(`jobs/${secondClaim.id}/complete`,secondPayload)).json();assert.equal(secondFinal.job.created,0);assert.equal(secondFinal.job.reused,12);
  assert.equal((await f.repository.getProduct(product.id,product.shopId||f.db.prepare('SELECT id FROM shops').get().id)).title,'Seller corrected');assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM products').get().count,12);
 });
-test('daily quotas and a global active job fence account-backed work across shops',async(t)=>{
- const f=await fixture(t);await f.create();await f.shop('other','second-shop');assert.equal((await f.request('',{method:'POST',user:'other',data:input()})).status,429);
- const claimed=await f.claim();await f.bridge(`jobs/${claimed.id}/fail`,{claimToken:claimed.claimToken,error:'private raw log secret'});assert.equal((await(await f.request(claimed.id)).json()).job.error.includes('secret'),false);
+test('shops queue independently while claims serialize account work and retain per-shop quotas',async(t)=>{
+ const f=await fixture(t);await f.create();await f.shop('other','second-shop');assert.equal((await f.request('',{method:'POST',user:'other',data:input()})).status,201);
+ const claims=await Promise.all([f.claim(),f.claim()]);assert.equal(claims.filter(Boolean).length,1);const claimed=claims.find(Boolean);await f.bridge(`jobs/${claimed.id}/fail`,{claimToken:claimed.claimToken,error:'private raw log secret'});assert.equal(f.db.prepare('SELECT error FROM instagram_import_jobs WHERE id=?').get(claimed.id).error.includes('secret'),false);
+ const next=await f.claim();assert.notEqual(next.id,claimed.id);await f.bridge(`jobs/${next.id}/fail`,{claimToken:next.claimToken,error:'analysis-failed'});
  await f.create();const again=await f.claim();await f.bridge(`jobs/${again.id}/fail`,{claimToken:again.claimToken,error:'analysis-failed'});assert.equal((await f.request('',{method:'POST',data:input()})).status,429);
 });
 test('one post may yield multiple garment drafts without confusing product counts with post limits',async(t)=>{
@@ -164,10 +165,10 @@ test('a 100-asset result is validated in one query and each completion stays bel
  }
  f.resetQueries();const response=await f.bridge(`jobs/${claim.id}/complete`,{claimToken:claim.claimToken,plan:resultPlan,assets});assert.equal(response.status,200,await response.clone().text());assert.equal((await response.json()).job.created,2);assert.ok(f.queryCount<50,`${f.queryCount} completion database round trips`);
 });
-test('operator start is secret-authenticated and cannot select unapproved shops or spoof external owner IDs',async(t)=>{
+test('operator start is secret-authenticated and cannot select absent shops or spoof external owner IDs',async(t)=>{
  const f=await fixture(t),data={shopSlug:'test-shop',...input()};
  assert.equal((await f.request('bridge/start',{method:'POST',user:'owner',data})).status,401);
- assert.equal((await f.bridge('start',{...data,shopSlug:'unapproved'})).status,403);
+ assert.equal((await f.bridge('start',{...data,shopSlug:'missing-shop'})).status,404);
  assert.equal((await f.bridge('start',{...data,userId:'fake-owner'})).status,400);
  const response=await f.bridge('start',data);assert.equal(response.status,201,await response.clone().text());assert.equal(f.db.prepare('SELECT user_id FROM instagram_import_jobs').get().user_id,'owner');
 });
@@ -186,7 +187,7 @@ test('progress heartbeats cannot keep an abandoned completion lock alive forever
 test('operator provisioning, private import and the first real owner sign-in integrate without synthetic auth headers',async(t)=>{
  const f=await fixture(t);f.env.INSTAGRAM_ALLOWED_SHOPS+=''+',prepared-shop';const ownerEmail='Actual.Owner@Example.com',data={ownerEmail,name:'Private prepared collection',slug:'prepared-shop',instagramHandle:'prateekandchander'};
  assert.equal((await f.request('bridge/provision',{method:'POST',user:'owner',data})).status,401);
- assert.equal((await f.bridge('provision',{...data,slug:'unapproved-shop'})).status,403);
+ assert.equal((await f.bridge('provision',{...data,instagramHandle:'invalid/profile'})).status,400);f.env.INSTAGRAM_ALLOWED_SHOPS='';
  const provision=await f.bridge('provision',data);assert.equal(provision.status,200,await provision.clone().text());const prepared=await provision.json();assert.equal(prepared.pending,true);assert.equal(prepared.shop.whatsappNumber,'');const placeholder=f.db.prepare('SELECT owner_user_id FROM shops WHERE id=?').get(prepared.shop.id).owner_user_id;assert.match(placeholder,/^pending-bootstrap:/);
  const started=await f.bridge('start',{shopSlug:data.slug,...input()});assert.equal(started.status,201,await started.clone().text());const job=(await started.json()).job;assert.equal(f.db.prepare('SELECT user_id FROM instagram_import_jobs WHERE id=?').get(job.id).user_id,placeholder);
  assert.equal((await f.request(job.id,{user:'wrong-account',headers:{'oai-authenticated-user-email':'another@example.com'}})).status,404);

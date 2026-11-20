@@ -1,4 +1,5 @@
 import { sqliteTable, text, integer, index, uniqueIndex, primaryKey } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
 
 export const shops = sqliteTable('shops', {
   id: text('id').primaryKey(), ownerUserId: text('owner_user_id').notNull().unique(),
@@ -58,7 +59,8 @@ export const instagramImportJobs = sqliteTable('instagram_import_jobs', {
   total: integer('total').notNull().default(0), createdCount: integer('created_count').notNull().default(0), reusedCount: integer('reused_count').notNull().default(0),
   nextIndex: integer('next_index').notNull().default(0), resultHash: text('result_hash'), applyLock: text('apply_lock'), applyLockAt: integer('apply_lock_at'),
   error: text('error'), createdAt: integer('created_at').notNull(), updatedAt: integer('updated_at').notNull(),
-}, table => [uniqueIndex('instagram_request_idx').on(table.userId,table.requestId), index('instagram_queue_idx').on(table.status,table.createdAt),index('instagram_shop_idx').on(table.shopId,table.createdAt)]);
+  startedAt: integer('started_at'),
+}, table => [uniqueIndex('instagram_request_idx').on(table.userId,table.requestId), index('instagram_queue_idx').on(table.status,table.createdAt),index('instagram_shop_idx').on(table.shopId,table.createdAt),uniqueIndex('instagram_single_processing_idx').on(sql`(1)`).where(sql`${table.status} IN ('collecting','analyzing','applying')`)]);
 export const instagramImportAssets = sqliteTable('instagram_import_assets', {
   id: text('id').primaryKey(), jobId: text('job_id').notNull().references(() => instagramImportJobs.id),
   assetKey: text('asset_key').notNull(), mediaId: text('media_id').notNull().references(() => media.id),
@@ -72,6 +74,18 @@ export const sellerBootstraps = sqliteTable('seller_bootstraps', {
   configHash: text('config_hash').notNull(), claimedUserId: text('claimed_user_id'),
   createdAt: text('created_at').notNull(), claimedAt: text('claimed_at'),
 });
+
+export const outreachProspects = sqliteTable('outreach_prospects', {
+  id:text('id').primaryKey(),profileHandle:text('profile_handle').notNull().unique(),profileUrl:text('profile_url').notNull(),
+  shopId:text('shop_id').notNull().unique().references(()=>shops.id),placeholderOwnerId:text('placeholder_owner_id').notNull().unique(),
+  importRequestId:text('import_request_id').notNull(),previewToken:text('preview_token').notNull().unique(),
+  createdAt:integer('created_at').notNull(),updatedAt:integer('updated_at').notNull(),revokedAt:integer('revoked_at'),
+});
+export const outreachProspectProducts = sqliteTable('outreach_prospect_products', {
+  prospectId:text('prospect_id').notNull().references(()=>outreachProspects.id),productId:text('product_id').notNull().references(()=>products.id),
+  sourceId:text('source_id').notNull().references(()=>catalogSources.id),
+  snapshotJson:text('snapshot_json').notNull(),
+},table=>[primaryKey({columns:[table.prospectId,table.productId]})]);
 
 export const metricSessions = sqliteTable('metric_sessions', {
   sessionHash: text('session_hash').primaryKey(), shopId: text('shop_id').notNull().references(() => shops.id),

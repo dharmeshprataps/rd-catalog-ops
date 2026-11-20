@@ -39,16 +39,24 @@ The seller workspace is published at [the seller portal](https://rdai-prateek-ch
 
 In **Collection → Import from Instagram**, paste a public profile link or handle, choose a post limit (up to 100), and start the import. The backend records a private job, and the trusted Mac worker collects accessible posts, analyzes garment images with the existing ChatGPT login, groups matching products, and returns private drafts with original source references and available media. Review the drafts and confirm the selling details before publishing.
 
-The Mac worker connects outbound over HTTPS; it does not expose a Mac port or share Instagram cookies or ChatGPT credentials with sellers. Import requires operator approval for the shop, an online worker, and the existing Instagram and ChatGPT sessions. Instagram login challenges and rate limits are reported rather than bypassed. A completed import may contain fewer posts than requested. The import does not generate model images or publish products.
+The Mac worker connects outbound over HTTPS; it does not expose a Mac port or share Instagram cookies or ChatGPT credentials with sellers. Instagram imports no longer require studio approval for each shop. Processing needs an online worker and the existing Instagram and ChatGPT sessions. Instagram login challenges and rate limits are reported rather than bypassed. A completed import may contain fewer posts than requested. The import does not generate model images or publish seller products.
 
-Use the existing private `.env.bridge` for the site origin and bridge secret. Configure hosted `INSTAGRAM_ALLOWED_SHOPS` with the approved shop slugs; this is separate from `TRYON_ALLOWED_SHOPS`, so enabling import does not enable try-on.
+Use the existing private `.env.bridge` for the site origin and bridge secret. The old `INSTAGRAM_ALLOWED_SHOPS` setting is no longer used. Try-on retains its separate `TRYON_ALLOWED_SHOPS` configuration.
 
     npm run instagram:worker:check
     npm run instagram:worker:start
 
 The worker is a foreground process. Keep the Mac awake and the worker running for hosted imports. Interrupted or uncertain account analysis is not repeated automatically; completed result transfers can be retried without running analysis again. The advanced JSON-plan import remains available for already analyzed batches.
 
-An operator can also prepare an approved shop before its first sign-in through the private bridge's `provision` command, then queue a test with `start`. The prepared shop is tied to a hash of the intended account email and receives its real owner only after Sites verifies that account at sign-in. A prepared shop cannot replace an account's existing shop or be reassigned after claiming. Operator commands require the private bridge credential and an explicitly approved shop slug; they are not seller or public browser endpoints.
+An operator can also prepare a shop before its first sign-in through the private bridge's `provision` command, then queue a test with `start`. That handover flow is tied to a hash of the intended account email and receives its real owner only after Sites verifies that account at sign-in. A prepared shop cannot replace an account's existing shop or be reassigned after claiming. Operator commands require the private bridge credential; they are not seller or public browser endpoints.
+
+### Automatic outreach preparation
+
+For a new outreach prospect, run `npm run outreach:prepare -- @sellerhandle`. This creates or reuses a prospect, queues the first **30 accessible posts** in profile order (including pinned posts), and produces a separate read-only preview when the import completes. No seller email, sign-up or studio approval is needed to prepare and share that sample. Commercial details remain unconfirmed; normal seller drafts are not published to expose the demo.
+
+Use `--wait` to wait for the ready result and suggested outreach text, `outreach:list` to see registered prospects, and `outreach:status -- PROSPECT_ID` to check an existing preparation. The workflow never sends messages or detects DMs sent outside it. Re-running the same handle reuses its original prospect/import instead of repeating account-backed analysis. See [the outreach runbook](docs/OUTREACH_RUNBOOK.md).
+
+The queue supports a bounded backlog with one processing import and five actual starts per rolling day. Offline or capacity-waiting work remains queued. Account limits and source-access failures remain visible; interrupted analysis does not automatically restart. Try-on remains separate.
 
 ## Mobile seller platform
 

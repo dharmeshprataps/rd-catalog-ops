@@ -36,8 +36,10 @@ for (const name of files) {
   await cp(src, path.join(publicRoot, 'media', name));
 }
 // HTML routes use the original document shells without React rewriting or hydration.
-const shell = async (routePath, relativeHtml) => {
-  const html = await readFile(path.join(publicRoot, relativeHtml), 'utf8');
+const shell = async (routePath, relativeHtml, prospect = false) => {
+  let html = await readFile(path.join(publicRoot, relativeHtml), 'utf8');
+  // The shared preview has no seller entry point, even before JavaScript starts.
+  if (prospect) html = html.replace(/<a\b[^>]*class="seller-signin"[^>]*>[\s\S]*?<\/a>/g, '');
   const dir = path.join(hosted, 'app', routePath);
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, 'route.ts'), `export const dynamic = 'force-dynamic';\nconst html = ${JSON.stringify(html).replaceAll('<', '\\u003c')};\nexport function GET() { return new Response(html, {headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'}}); }\n`);
@@ -45,6 +47,7 @@ const shell = async (routePath, relativeHtml) => {
 await shell('', 'index.html');
 await shell('seller', 'seller/index.html');
 await shell('s/[slug]', 'index.html');
+await shell('preview/[token]', 'index.html', true);
 await rm(path.join(publicRoot, 'index.html'));
 await rm(path.join(publicRoot, 'seller/index.html'));
 console.log(JSON.stringify({ hosted, fixedStorefront:true, sampleProducts: catalogue?.products.length||0, sampleFiles: files.size }));

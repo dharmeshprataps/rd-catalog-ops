@@ -6,6 +6,7 @@ import { createD1Repository } from './repository.mjs';
 import { submitCatalogIntake, validateIntakeInput } from './intake.mjs';
 import { validateMediaBytes } from './service.mjs';
 import { provisionSeller, resolveSellerBootstrap } from './seller-bootstrap.mjs';
+import { handleOutreachCommand, recordProspectProduct } from './outreach-prospects.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const ACTIVE=['queued','collecting','analyzing','applying'];
@@ -17,7 +18,6 @@ const first=(env,sql,...values)=>env.DB.prepare(sql).bind(...values).first();
 const run=(env,sql,...values)=>env.DB.prepare(sql).bind(...values).run();
 const all=async(env,sql,...values)=>(await env.DB.prepare(sql).bind(...values).all()).results||[];
 const changed=(value)=>Number(value?.meta?.changes||0);
-const approved=(env,slug)=>String(env.INSTAGRAM_ALLOWED_SHOPS||'').split(',').map(x=>x.trim()).includes(slug);
 const messageFor=(status)=>({queued:'Waiting for the Mac importer.',collecting:'Collecting accessible Instagram posts.',analyzing:'Analyzing garment images and grouping products.',applying:'Saving private drafts and their reviewed media.',completed:'Import finished. Review the private drafts before publishing.',failed:'Import stopped. Review the details and try again when ready.',cancelled:'Import cancelled. Any drafts already saved remain private.'}[status]||'Import status unavailable.');
 const MEDIA_WARNING='Some source media could not be copied; original Instagram links remain available.';
 const view=(job)=>({id:job.id,profileUrl:job.profile_url,profileHandle:job.profile_handle,limit:job.post_limit,status:job.status,stage:job.status,message:messageFor(job.status)+(job.status==='completed'&&job.error?` ${MEDIA_WARNING}`:''),collected:job.collected,analyzed:job.analyzed,total:job.total,created:job.created_count,reused:job.reused_count,createdAt:new Date(job.created_at).toISOString(),updatedAt:new Date(job.updated_at).toISOString(),error:job.status==='completed'?'':job.error||'',mediaWarning:job.status==='completed'&&job.error?MEDIA_WARNING:''});
@@ -48,30 +48,30 @@ async function bridgeAuth(request,env){
 }
 async function capability(env,shop,now){
   const state=await first(env,"SELECT * FROM bridge_state WHERE id='instagram-import'");const configured=typeof env.TRYON_BRIDGE_SECRET==='string'&&env.TRYON_BRIDGE_SECRET.length>=48;
-  const isApproved=approved(env,shop.slug),workerOnline=Boolean(state?.available&&now-state.heartbeat<HEARTBEAT_TTL&&state.heartbeat<=now+5000);
-  return {available:configured&&isApproved&&workerOnline,approved:isApproved,workerOnline,maxPosts:100,requiresApproval:!isApproved,reason:!configured?'The private Mac importer has not been configured.':!isApproved?'Instagram imports need the studio to approve this shop first.':!workerOnline?'The Mac importer is offline. Ask the studio to start it, then refresh.':'Instagram imports are ready. Your products will be saved as private drafts.'};
+  const workerOnline=Boolean(state?.available&&now-state.heartbeat<HEARTBEAT_TTL&&state.heartbeat<=now+5000);
+  return {available:configured&&workerOnline,approved:true,workerOnline,maxPosts:100,requiresApproval:false,reason:!configured?'The private Mac importer has not been configured.':!workerOnline?'The Mac importer is offline. Start it, then refresh.':'Instagram imports are ready. Your products will be saved as private drafts.'};
 }
 async function expire(env,now){
-  await run(env,"UPDATE instagram_import_jobs SET status='failed',error='The Mac importer stopped responding. No automatic analysis retry was made.',apply_lock=NULL,updated_at=? WHERE (status IN ('collecting','analyzing') AND updated_at<?) OR (status='applying' AND COALESCE(apply_lock_at,updated_at)<?) OR (status='queued' AND created_at<?)",now,now-STALE_TTL,now-APPLY_STALE,now-DAY);
+  await run(env,"UPDATE instagram_import_jobs SET status='failed',error='The Mac importer stopped responding. No automatic analysis retry was made.',apply_lock=NULL,updated_at=? WHERE (status IN ('collecting','analyzing') AND updated_at<?) OR (status='applying' AND COALESCE(apply_lock_at,updated_at)<?)",now,now-STALE_TTL,now-APPLY_STALE);
 }
 async function owned(env,id,shop){if(!UUID.test(id||''))fail(404,'Import not found.');const job=await first(env,'SELECT * FROM instagram_import_jobs WHERE id=? AND shop_id=?',id,shop.id);if(!job)fail(404,'Import not found.');return job;}
 async function claimed(env,id,token,{applying=false}={}){
   if(!UUID.test(id||'')||!UUID.test(token||''))fail(400,'Invalid worker claim.');const job=await first(env,'SELECT * FROM instagram_import_jobs WHERE id=? AND claim_token=?',id,token);
   if(!job)fail(409,'This worker claim is no longer valid.');
-  const shop=await first(env,'SELECT * FROM shops WHERE id=?',job.shop_id);if(!shop||!approved(env,shop.slug))fail(403,'This shop is no longer approved for import.');
+  const shop=await first(env,'SELECT * FROM shops WHERE id=?',job.shop_id);if(!shop)fail(404,'The import shop no longer exists.');
   return {job,shop,active:(applying?[...PROCESSING,'applying']:PROCESSING).includes(job.status)};
 }
-async function submit(request,env,shop,user,now,inputOverride){
+async function submit(request,env,shop,user,now,inputOverride,{allowOffline=false}={}){
   const input=inputOverride??await body(request);strictObject(input,['profileUrl','limit','requestId']);if(!UUID.test(input.requestId||''))fail(400,'A valid import request ID is required.');
-  const profile=instagramProfile(input.profileUrl),limit=input.limit??100;if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail(400,'Choose between 1 and 100 posts.');
+  const profile=instagramProfile(input.profileUrl),limit=input.limit??30;if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail(400,'Choose between 1 and 100 posts.');
   const inputHash=await hash(JSON.stringify([profile.url,limit])),requestId=input.requestId.toLowerCase();
   const existing=await first(env,'SELECT * FROM instagram_import_jobs WHERE shop_id=? AND request_id=?',shop.id,requestId);
   if(existing){if(existing.input_hash!==inputHash)fail(409,'This request ID already has different import inputs.');return json({job:view(existing),created:false});}
   const active=await first(env,"SELECT * FROM instagram_import_jobs WHERE shop_id=? AND status IN ('queued','collecting','analyzing','applying') ORDER BY created_at LIMIT 1",shop.id);
   if(active){if(active.profile_url!==profile.url)fail(409,'Your shop already has an active import. Wait for it or cancel it first.');return json({job:view(active),created:false});}
-  const ready=await capability(env,shop,now);if(!ready.available)fail(503,ready.reason);
+  const ready=await capability(env,shop,now);if(!ready.available&&!allowOffline)fail(503,ready.reason);
   const id=crypto.randomUUID();
-  await run(env,"INSERT INTO instagram_import_jobs(id,shop_id,user_id,request_id,input_hash,profile_url,profile_handle,post_limit,status,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT COUNT(*) FROM instagram_import_jobs WHERE shop_id=? AND created_at>?)<2 AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE created_at>?)<5 AND NOT EXISTS(SELECT 1 FROM instagram_import_jobs WHERE status IN ('queued','collecting','analyzing','applying')) ON CONFLICT(user_id,request_id) DO NOTHING",id,shop.id,user,requestId,inputHash,profile.url,profile.handle,limit,now,now,shop.id,now-DAY,now-DAY);
+  await run(env,"INSERT INTO instagram_import_jobs(id,shop_id,user_id,request_id,input_hash,profile_url,profile_handle,post_limit,status,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT COUNT(*) FROM instagram_import_jobs WHERE shop_id=? AND created_at>?)<2 AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE status='queued')<100 ON CONFLICT(user_id,request_id) DO NOTHING",id,shop.id,user,requestId,inputHash,profile.url,profile.handle,limit,now,now,shop.id,now-DAY);
   const saved=await first(env,'SELECT * FROM instagram_import_jobs WHERE shop_id=? AND request_id=?',shop.id,requestId);
   if(!saved)fail(429,'The importer is busy or its daily limit has been reached. Try later.');if(saved.input_hash!==inputHash)fail(409,'This request ID already has different import inputs.');
   return json({job:view(saved),created:saved.id===id},saved.id===id?201:200);
@@ -141,6 +141,7 @@ async function complete(request,env,id,now,options){
         }
       }
       if(ours)created++;else reused++;
+      await recordProspectProduct(env,state.job.id,result.product.id,source?.id);
       if(!changed(await run(env,'UPDATE instagram_import_jobs SET next_index=?,created_count=?,reused_count=?,updated_at=? WHERE id=? AND apply_lock=? AND status=\'applying\'',index+1,created,reused,now,id,applyLock)))fail(409,'This result is already being saved by another request.');
     }
     const done=index>=plan.requests.length;
@@ -180,13 +181,14 @@ async function assetUpload(request,env,id,now){
 
 async function worker(request,env,path,now,options){
   await bridgeAuth(request,env);if(request.method!=='POST')fail(405,'Use POST for worker commands.');
+  if(path.startsWith('prospects/')){await expire(env,now);return handleOutreachCommand({env,path:path.slice(10),data:await body(request),now,parseProfile:instagramProfile,submit:async(shop,input)=>submit(request,env,shop,shop.owner_user_id,now,input,{allowOffline:true})});}
   if(path==='provision'){
-    const data=await body(request);strictObject(data,['ownerEmail','name','slug','instagramHandle']);if(!approved(env,data.slug))fail(403,'Approve this shop before provisioning it.');
+    const data=await body(request);strictObject(data,['ownerEmail','name','slug','instagramHandle']);
     return json(await provisionSeller({env,data,now:()=>now}));
   }
   if(path==='start'){
-    const data=await body(request);strictObject(data,['shopSlug','profileUrl','limit','requestId']);if(!approved(env,data.shopSlug))fail(403,'Approve this shop before starting an import.');
-    const shop=await first(env,'SELECT * FROM shops WHERE slug=?',data.shopSlug);if(!shop)fail(404,'Create the approved shop first.');
+    const data=await body(request);strictObject(data,['shopSlug','profileUrl','limit','requestId']);
+    const shop=await first(env,'SELECT * FROM shops WHERE slug=?',data.shopSlug);if(!shop)fail(404,'Create the shop first.');
     return await submit(request,env,shop,shop.owner_user_id,now,{profileUrl:data.profileUrl,limit:data.limit,requestId:data.requestId});
   }
   if(path==='heartbeat'){
@@ -196,8 +198,7 @@ async function worker(request,env,path,now,options){
   if(path==='claim'){
     const data=await body(request);strictObject(data,[]);await expire(env,now);
     const queued=await first(env,"SELECT j.*,s.slug FROM instagram_import_jobs j JOIN shops s ON s.id=j.shop_id WHERE j.status='queued' ORDER BY j.created_at,j.id LIMIT 1");if(!queued)return json({job:null});
-    if(!approved(env,queued.slug)){await run(env,"UPDATE instagram_import_jobs SET status='failed',error='This shop is no longer approved for import.',updated_at=? WHERE id=? AND status='queued'",now,queued.id);return json({job:null});}
-    const claimToken=crypto.randomUUID(),job=await first(env,"UPDATE instagram_import_jobs SET status='collecting',claim_token=?,updated_at=? WHERE id=? AND status='queued' RETURNING *",claimToken,now,queued.id);
+    const claimToken=crypto.randomUUID(),job=await first(env,"UPDATE instagram_import_jobs SET status='collecting',claim_token=?,started_at=?,updated_at=? WHERE id=? AND status='queued' AND NOT EXISTS(SELECT 1 FROM instagram_import_jobs WHERE status IN ('collecting','analyzing','applying')) AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE started_at>?)<5 RETURNING *",claimToken,now,now,queued.id,now-DAY);
     return json({job:job?{id:job.id,requestId:job.request_id,claimToken,shopSlug:queued.slug,profileUrl:job.profile_url,limit:job.post_limit}:null});
   }
   const match=/^jobs\/([^/]+)\/(progress|assets|complete|fail)$/.exec(path);if(!match)fail(404,'Worker command not found.');

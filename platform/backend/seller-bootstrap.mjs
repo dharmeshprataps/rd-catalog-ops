@@ -10,7 +10,6 @@ function normalizedEmail(value){
   if(email.length>254||!/^[-a-z0-9.!#$%&'*+/=?^_`{|}~]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/.test(email))return null;
   return email;
 }
-const approved=(env,slug)=>String(env.INSTAGRAM_ALLOWED_SHOPS??'').split(',').map(value=>value.trim()).filter(Boolean).includes(slug);
 const shopView=shop=>({id:shop.id,name:shop.name,slug:shop.slug,instagramHandle:shop.instagram_handle,whatsappNumber:shop.whatsapp_number,description:shop.description});
 const first=(db,sql,...values)=>db.prepare(sql).bind(...values).first();
 
@@ -20,7 +19,6 @@ export async function provisionSeller({env={},data,now}={}){
   const email=normalizedEmail(data.ownerEmail);if(!email)fail(400,'A valid seller account email is required.');
   const name=plain(data.name,'name',100,{empty:false}),slug=plain(data.slug,'slug',64,{empty:false}),instagramHandle=plain(data.instagramHandle,'instagramHandle',30,{empty:false});
   if(!SLUG.test(slug)||!/^[A-Za-z0-9._]{1,30}$/.test(instagramHandle))fail(400,'Use a valid shop address and Instagram handle.');
-  if(!approved(env,slug))fail(403,'This shop has not been approved for Instagram imports.');
   if(!env.DB?.prepare||!env.DB?.batch)fail(503,'Seller storage is unavailable.');
   const db=env.DB,emailHash=await digest(email),configHash=await digest(JSON.stringify({emailHash,name,slug,instagramHandle}));
   let receipt=await first(db,'SELECT b.*,s.name,s.slug,s.instagram_handle,s.whatsapp_number,s.description FROM seller_bootstraps b JOIN shops s ON s.id=b.shop_id WHERE b.owner_email_hash=?',emailHash);

@@ -1,0 +1,51 @@
+# Outreach catalogue preparation
+
+Adding an Instagram seller to the outreach workflow creates or reuses a prospect and queues a 30-post import automatically. A completed import produces an unlisted, read-only preview. No studio approval, seller account or owner email is needed to prepare the sample.
+
+## Prepare a seller
+
+```sh
+npm run outreach:prepare -- @sellerhandle
+```
+
+The command accepts an Instagram handle or complete HTTPS profile URL. It returns the prospect ID, current state and preview link. It never sends a message. While preparation is pending, do not present the link as a finished catalogue.
+
+To wait for completion and receive a suggested message containing the ready link:
+
+```sh
+npm run outreach:prepare -- @sellerhandle --wait
+```
+
+The wait is bounded to 60 minutes by default; `--wait-minutes 120` changes the bound. Timing out does not cancel the server job or restart its analysis. Use `--json` for structured output in an operator script.
+
+```sh
+npm run outreach:list
+npm run outreach:status -- PROSPECT_ID
+```
+
+Re-running preparation for the same normalized handle returns its existing prospect and import, including terminal failures. It does not consume another analysis run. The command keeps a mode-600 local receipt under ignored `workspace/outreach/`.
+
+## What “top 30” means
+
+The importer uses the first 30 accessible posts in Instagram profile display order, including pinned posts. It does not sort by likes, sales, reach or engagement. Fewer than 30 posts may be accessible, some posts may not contain usable garments, and several posts can describe the same product. Products are visually grouped rather than equating 30 posts with 30 products.
+
+## Queue and worker
+
+The existing private `.env.bridge` provides the Site HTTPS origin and bridge secret. Check and start the outbound Mac importer:
+
+```sh
+npm run instagram:worker:check
+npm run instagram:worker:start
+```
+
+One import is processed at a time. A bounded backlog can wait while the Mac is offline or the rolling daily analysis capacity is used. Removing shop approval does not remove account usage limits. The Mac must remain awake, with usable Instagram and ChatGPT sessions. Access challenges and account limits are reported rather than bypassed. A failed or uncertain analysis is not automatically repeated.
+
+## Sharing and seller handover
+
+The prospect link is an independent sample, with source attribution and unconfirmed commercial details. It has no checkout, seller WhatsApp messaging, customer-photo upload or try-on. The preview exposes only the completed prospect import's captured products and media; normal private seller drafts remain protected. Treat the unguessable read link as a share link.
+
+Seller sign-up and confirmation of commercial facts can happen after the outreach conversation. Preparing a demo does not verify the seller's identity or grant them control of an existing shop. Never infer ownership from an Instagram handle alone.
+
+## Trigger boundary
+
+This is the first step of our outreach workflow, not an Instagram DM watcher. Register a prospect with the preparation command whenever beginning authorized outreach. Messages sent manually outside the workflow cannot automatically trigger preparation. There is no recurring 20-minute monitor and no automatic message sending.

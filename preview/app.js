@@ -22,11 +22,16 @@ let tryonConfig = { available: false, reason: 'The try-on service is not availab
 const shopMatch = location.pathname.match(/^\/s\/([a-z0-9][a-z0-9-]{0,79})\/?$/i);
 const shopSlug = shopMatch ? shopMatch[1] : '';
 const isStore = Boolean(shopSlug);
-const validStorefrontRoute = isStore || location.pathname === '/' || location.pathname === '/index.html';
+const previewMatch = location.pathname.match(/^\/preview\/([a-f0-9]{64})\/?$/);
+const previewToken = previewMatch ? previewMatch[1] : '';
+const isPreview = Boolean(previewToken);
+const requestedPreview = location.pathname.startsWith('/preview/');
+const validStorefrontRoute = isStore || isPreview || location.pathname === '/' || location.pathname === '/index.html';
 const tryonJobs = new Map();
 const tryonPending = new Set();
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const APPROVED_MEDIA = new RegExp(`^/api/platform/media/${UUID}$`, 'i');
+const PREVIEW_MEDIA = isPreview ? new RegExp(`^/api/storefront/v1/previews/${previewToken}/media/${UUID}$`) : null;
 const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
 const MAX_REEL_BYTES = 25 * 1024 * 1024;
 const REEL_DOWNLOAD_TIMEOUT_MS = 45_000;
@@ -51,17 +56,17 @@ function mediaPath(filename) {
 }
 
 function platformMedia(value) {
-  // Only published, same-origin media IDs are accepted from a shop snapshot.
-  if (typeof value !== 'string' || !APPROVED_MEDIA.test(value)) return '';
+  // Shop media is published; preview media is scoped to this exact preview URL.
+  if (typeof value !== 'string' || !(isPreview ? PREVIEW_MEDIA : APPROVED_MEDIA).test(value)) return '';
   return value;
 }
 
 function photoSource(photo) {
-  return isStore ? platformMedia(photo?.url) : mediaPath(photo?.filename);
+  return isStore || isPreview ? platformMedia(photo?.url) : mediaPath(photo?.filename);
 }
 
 function reelSource(reel) {
-  return isStore ? platformMedia(reel?.mediaUrl) : mediaPath(reel?.filename);
+  return isStore || isPreview ? platformMedia(reel?.mediaUrl) : mediaPath(reel?.filename);
 }
 
 function photosFor(product) {
@@ -80,11 +85,13 @@ function sourceUrl(value) {
 }
 
 function priceFor(product) {
+  if (isPreview) return 'Product details unconfirmed';
   const price = text(product.price);
   return price ? `${price} · confirm with seller` : 'Price on enquiry';
 }
 
 function whatsappLink(product) {
+  if (!isStore) return '';
   const raw = text(seller.whatsappNumber);
   if (!/^\+?[1-9][0-9]{7,14}$/.test(raw)) return '';
   const title = product ? text(product.title) || 'this product' : `${text(seller.name) || 'your store'} collection`;
@@ -154,11 +161,15 @@ function renderProducts() {
   metrics?.observeCards(grid.querySelectorAll('.product-card'));
   $('#empty-state').hidden = filtered.length !== 0;
   $('#result-count').textContent = `${filtered.length} of ${products.length} ${products.length === 1 ? 'look' : 'looks'}${query || selectedColour || videoFilter.checked ? ' shown' : ' to explore'}`;
+  if (isPreview && !products.length) {
+    $('#empty-state').hidden = true;
+    $('#result-count').textContent = 'No products are ready to show yet. Refresh this preview to check again.';
+  }
 }
 
 async function reelBlob(source, signal) {
   const url = new URL(source, location.href);
-  const approvedSource = isStore ? platformMedia(source) : /^\.\/media\/[^/?#]+\.mp4$/i.test(source);
+  const approvedSource = isStore || isPreview ? platformMedia(source) : /^\.\/media\/[^/?#]+\.mp4$/i.test(source);
   if (url.origin !== location.origin || url.search || url.hash || !approvedSource) throw new Error('Invalid reel source');
   const response = await fetch(url, { method: 'GET', mode: 'same-origin', credentials: 'omit', signal });
   if (!response.ok) throw new Error('Reel unavailable');
@@ -944,10 +955,17 @@ $('#clear-filters').addEventListener('click', () => {
 
 async function init() {
   try {
+    if (requestedPreview) {
+      document.querySelectorAll('.seller-signin').forEach(link => { link.hidden = true; });
+      $('#preview-label').textContent = 'CATALOGUE PREVIEW';
+      $('#hero-title').textContent = 'Preparing a collection preview';
+      $('#hero-description').textContent = 'Checking the prepared collection. Product information has not been confirmed by the seller.';
+    }
     if (!validStorefrontRoute) throw new Error('Unknown storefront route');
-    const response = await fetch(isStore ? `/api/storefront/v1/shops/${encodeURIComponent(shopSlug)}` : '/api/storefront/v1/demo', { method: 'GET', credentials: 'omit', mode: 'same-origin', redirect: 'error' });
+    const endpoint = isPreview ? `/api/storefront/v1/previews/${previewToken}` : isStore ? `/api/storefront/v1/shops/${encodeURIComponent(shopSlug)}` : '/api/storefront/v1/demo';
+    const response = await fetch(endpoint, { method: 'GET', credentials: 'omit', mode: 'same-origin', redirect: 'error' });
     // Validate the entire read model before any server data reaches the fixed UI.
-    const catalogue = await readStorefrontResponse(response, { mode: isStore ? 'shop' : 'demo', slug: shopSlug });
+    const catalogue = await readStorefrontResponse(response, { mode: isPreview ? 'preview' : isStore ? 'shop' : 'demo', slug: shopSlug, previewToken });
     products = catalogue.products;
     seller = catalogue.shop;
     tryonConfig = catalogue.capabilities.tryOn;
@@ -978,10 +996,36 @@ async function init() {
       document.querySelector('meta[name="description"]').content = `Explore ${storeName}’s collection and enquire directly with the store.`;
       $('#store-contact').replaceChildren(contactContent());
       $('#store-contact').hidden = false;
+    } else if (isPreview) {
+      document.body.classList.add('prospect-preview');
+      document.querySelectorAll('.brand').forEach(brand => { brand.href = location.pathname; });
+      const profileName = handle ? `@${handle.replace(/^@/, '')}` : sellerName || 'this collection';
+      $('#hero-eyebrow').textContent = 'A PREPARED CATALOGUE DEMONSTRATION';
+      $('#hero-title').replaceChildren(document.createTextNode(profileName), node('br'), node('em', '', products.length ? 'The collection preview.' : 'Your preview is not ready yet.'));
+      $('#hero-description').textContent = text(seller.description) || 'A read-only demonstration prepared from accessible Instagram posts. Product details have not been confirmed by the seller.';
+      $('#hero-image-label').textContent = 'ORIGINAL SOURCE IMAGERY';
+      $('#hero-product-count + span').textContent = 'Source photos and Reel references';
+      $('.hero-link').textContent = 'Explore the collection';
+      $('#preview-note-heading').textContent = 'An independent catalogue demonstration';
+      $('#catalogue-notice').textContent = 'Prepared from accessible Instagram content for a product demonstration. This is not an official seller storefront or an endorsement. Price, sizes, fabric, work and availability remain unconfirmed.';
+      $('#preview-extra').textContent = 'The initial collection uses up to 30 accessible posts in profile order, including pinned posts. It is not ranked by engagement. Contacts and try-on are not connected to this demonstration.';
+      $('#footer-description').textContent = `A prepared catalogue preview for ${profileName}`;
+      $('#footer-label').textContent = 'Independent demonstration by rd.ai studio';
+      $('#dialog-disclaimer').textContent = 'These are visual observations from source imagery. Price, sizes, fabric, work, availability and included pieces have not been confirmed by the seller.';
+      document.querySelector('meta[name="description"]').content = `An independent read-only catalogue demonstration for ${profileName}.`;
+      if (!products.length) {
+        document.body.classList.add('preview-pending');
+        $('#hero-image').parentElement.hidden = true;
+        const refresh = node('button', 'button button-outline', 'Refresh preview');
+        refresh.type = 'button';
+        refresh.addEventListener('click', () => location.reload());
+        $('#preview-extra').after(refresh);
+        $('#hero-product-count').textContent = 'No products ready to show';
+      }
     } else {
       $('#catalogue-notice').textContent = 'This is a read-only sample, not a seller-confirmed catalogue. Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.';
     }
-    $('#hero-product-count').textContent = `${products.length} ${products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
+    if (!isPreview || products.length) $('#hero-product-count').textContent = `${products.length} ${products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
     const heroProduct = products.find(product => photosFor(product).length);
     if (heroProduct) {
       const hero = $('#hero-image');
@@ -1005,11 +1049,11 @@ async function init() {
       if (product && trigger) openProduct(product, trigger);
     }
   } catch {
-    if (isStore) {
-      $('#hero-title').textContent = 'Store unavailable';
-      $('#hero-description').textContent = 'This store may not be published yet, or the link may have changed.';
-      $('#preview-note-heading').textContent = 'This store could not be opened';
-      $('#catalogue-notice').textContent = 'Check the store link or try again later.';
+    if (isStore || requestedPreview) {
+      $('#hero-title').textContent = requestedPreview ? 'Preview unavailable' : 'Store unavailable';
+      $('#hero-description').textContent = requestedPreview ? 'This preview link may be invalid, expired or no longer available.' : 'This store may not be published yet, or the link may have changed.';
+      $('#preview-note-heading').textContent = requestedPreview ? 'This preview could not be opened' : 'This store could not be opened';
+      $('#catalogue-notice').textContent = requestedPreview ? 'Check the preview link or ask for an updated one.' : 'Check the store link or try again later.';
       $('#preview-extra').hidden = true;
       $('#load-error p').textContent = 'Check the store link or refresh the page to try again.';
     }
