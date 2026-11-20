@@ -1,5 +1,7 @@
 # rd.ai.studio — catalogue backend and fixed storefronts
 
+**Current rebuild scope:** Instagram-to-website conversion, a seller workspace for uploading/editing photos and videos, and a website appearance editor. See [the current rebuild plan](docs/INSTAGRAM_TO_WEBSITE_PLAN.md) and [user stories](docs/USER_STORIES.md). Model-image generation and virtual try-on are outside this release; generation sections below document historical implementation, not the current roadmap.
+
 One canonical catalogue backend, with a fixed mobile-first seller workspace and shopper storefront. Shops, captured posts, source links, photos and videos are saved before they are presented through a shop link. Instagram is an optional intake source, not a website generator.
 
 ## Server-first architecture
