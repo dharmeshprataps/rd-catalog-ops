@@ -1,6 +1,6 @@
 # rd.ai.studio — catalogue backend and fixed storefronts
 
-One canonical catalogue backend, with a fixed mobile-first seller workspace and shopper storefront. Instagram is an optional intake source, not a website generator.
+One canonical catalogue backend, with a fixed mobile-first seller workspace and shopper storefront. Shops, captured posts, source links, photos and videos are saved before they are presented through a shop link. Instagram is an optional intake source, not a website generator.
 
 ## Server-first architecture
 
@@ -10,7 +10,9 @@ One canonical catalogue backend, with a fixed mobile-first seller workspace and 
                          ↓
     Read-only storefront BFF v1 → fixed mobile storefront
 
-The backend owns shops, products, media, provenance, ownership, publication and try-on jobs. Manual entry, video uploads and Instagram intake all use the same product commands and validation rules. New shops are records, not new generated codebases or deployments. Product edits appear on the next data fetch without rebuilding the website.
+The backend owns shops, products, captured Instagram posts, media, provenance, access, publication and try-on jobs. Manual entry, video uploads and Instagram intake all use the same product commands and validation rules. New shops are database records, not new generated codebases or deployments. Product edits appear on the next data fetch without rebuilding the website. Media records point to durable object storage; opening a catalogue never needs to fetch files from the Mac or scan Instagram again.
+
+Captured Instagram content is stored independently of AI grouping. The private worker saves each original post's URL, profile order, caption and media bindings in `instagram_captured_posts`. If grouping fails, the database-backed preview can still show those records as original source posts, without pretending that they are reviewed products. The seller workspace exposes the same saved sources separately from editable product listings.
 
 The **BFF is a backend-for-frontend adapter**, not a layout generator. Its response contains shop/product data and a small fixed capability contract. It cannot send HTML, CSS, components, arbitrary sections, executable code or navigation definitions. The client rejects unknown fields, unsupported schema versions, mismatched shop identities, unsafe media and oversized payloads before rendering. Layout changes require an intentional frontend code release.
 
@@ -60,7 +62,11 @@ The queue supports a bounded backlog with one processing import and five actual 
 
 ## Mobile seller platform
 
-The hosted `/seller` workspace is separate from the trusted Mac operator console. Sellers sign in with ChatGPT, create their own shop, and enter their **WhatsApp number with country code** in Shop settings. Each seller owns only their own products and media. New stores start empty; nobody can claim the sample seller's catalogue.
+The hosted `/seller` workspace is separate from the trusted Mac operator console. Sellers sign in or create an account using **email and password**; ChatGPT sign-in is not required for new seller accounts. Passwords have an eight-character minimum, are stored only as salted hashes, and sessions use secure HttpOnly cookies. Each `/seller/SHOP-SLUG` link opens that specific database shop after authentication and authorization. A seller can manage multiple shops through explicit membership, and the workspace displays a selector when needed.
+
+Shop creation and login are separate. An operator can prepare a shop and its content first, then issue a private access link for the intended email with `npm run seller:invite -- --shop SHOP-SLUG --email SELLER-EMAIL`. That command sends no message. The seller follows the link and signs in or chooses their own password to create an account. Knowing an existing shop's email address or Instagram handle does not grant access. Existing Sites identities remain compatible for previously owned shops, but an unverified password signup never claims a legacy prepared shop by email alone.
+
+Sellers enter their **WhatsApp number with country code** in Shop settings. Each account can edit only the shops it owns or has been invited to manage. The backend returns the selected shop's catalogue link; an ungrouped prospect points to its saved-source preview, while published shops use `/s/SHOP-SLUG`.
 
 Create a product directly from photos, original videos or Instagram Reel links. Each product can contain up to 24 ordered JPEG/PNG/WebP photos (up to 8 MiB each) and 12 videos or Reel references (uploaded MP4 files up to 25 MiB each). Sellers can choose a cover, reorder media and remove attachments before saving. Photo-only products do not require a video or Reel. Upload batches retain completed files if a later upload fails or is cancelled. Existing products keep their media when edited through older clients.
 

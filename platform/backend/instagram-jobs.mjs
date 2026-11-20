@@ -5,8 +5,11 @@ import { storedProductGallery } from './product-gallery.mjs';
 import { createD1Repository } from './repository.mjs';
 import { submitCatalogIntake, validateIntakeInput } from './intake.mjs';
 import { validateMediaBytes } from './service.mjs';
-import { provisionSeller, resolveSellerBootstrap } from './seller-bootstrap.mjs';
+import { provisionSeller } from './seller-bootstrap.mjs';
+import { resolveSellerIdentity, createSellerInvite } from './seller-auth.mjs';
+import { resolveAccessibleShop } from './shop-access.mjs';
 import { handleOutreachCommand, recordProspectProduct } from './outreach-prospects.mjs';
+import { handleCapturedSourceUpload } from './instagram-captures.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const ACTIVE=['queued','collecting','analyzing','applying'];
@@ -29,7 +32,7 @@ export function instagramProfile(value){
   if(url.protocol!=='https:'||!['instagram.com','www.instagram.com'].includes(url.hostname)||url.username||url.password||url.port||!match||['p','reel','reels','tv','accounts','direct','explore','stories'].includes(match[1].toLowerCase()))fail(400,'Use an Instagram profile link, rather than a Reel or post link.');
   const handle=match[1].toLowerCase();return {handle,url:`https://www.instagram.com/${handle}/`};
 }
-function identity(request){const user=request.headers.get('oai-authenticated-user-id');if(!user||user.length>256||/[\u0000-\u001f\u007f]/.test(user))fail(401,'Sign in to import your collection.');return user;}
+async function identity(request,env,options){const user=await resolveSellerIdentity(request,env,options);if(!user)fail(401,'Sign in to import your collection.');return user;}
 function sameOrigin(request){if(request.headers.get('origin')!==new URL(request.url).origin||request.headers.get('sec-fetch-site')==='cross-site')fail(403,'This request must come from this site.');}
 async function bytes(request,max){
   const length=request.headers.get('content-length');if(length&&(!/^\d+$/.test(length)||Number(length)>max))fail(413,'The request is too large.');
@@ -155,15 +158,16 @@ async function complete(request,env,id,now,options){
 async function assetUpload(request,env,id,now){
   if(!/^multipart\/form-data\s*;/i.test(request.headers.get('content-type')||''))fail(415,'Upload an import asset using multipart form data.');if(!env.BUCKET?.put)fail(503,'Media storage is unavailable.');
   const raw=await bytes(request,MAX_ASSET+65536);let form;try{form=await new Response(raw,{headers:{'content-type':request.headers.get('content-type')}}).formData();}catch{fail(400,'Invalid import asset upload.');}
-  const entries=[...form.entries()];if(entries.length!==3||entries.some(([key])=>!['claimToken','assetKey','file'].includes(key))||new Set(entries.map(([key])=>key)).size!==3)fail(400,'Send one claim token, asset key and file.');
+  const entries=[...form.entries()],capture=form.get('purpose')==='source-capture';if(entries.length!==(capture?4:3)||entries.some(([key])=>!['claimToken','assetKey','file',...(capture?['purpose']:[])].includes(key))||new Set(entries.map(([key])=>key)).size!==entries.length)fail(400,'Send one claim token, asset key and file.');
   const token=form.get('claimToken'),assetKey=form.get('assetKey'),file=form.get('file');if(!UUID.test(assetKey||'')||!file||typeof file==='string')fail(400,'Invalid import asset.');
-  const state=await claimed(env,id,token);if(!state.active)return json({cancelled:true},409);
+  const state=await claimed(env,id,token);if(!state.active&&!(capture&&state.job.status==='failed'))return json({cancelled:true},409);
   const data=new Uint8Array(await file.arrayBuffer()),type=validateMediaBytes(data),contentHash=await hash(data);
   let receipt=await first(env,'SELECT a.*,m.object_key,m.mime_type,m.byte_size,m.kind FROM instagram_import_assets a JOIN media m ON m.id=a.media_id WHERE a.job_id=? AND a.asset_key=?',id,assetKey);
   if(receipt&&receipt.content_hash!==contentHash)fail(409,'This asset key already contains different media.');
   if(!receipt){
     const mediaId=crypto.randomUUID(),key=`instagram-import/${id}/${mediaId}`,assetId=crypto.randomUUID();
-    const insert=env.DB.prepare("INSERT INTO media(id,shop_id,object_key,mime_type,byte_size,kind,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM instagram_import_jobs WHERE id=? AND claim_token=? AND status IN ('collecting','analyzing')) AND NOT EXISTS(SELECT 1 FROM instagram_import_assets WHERE job_id=? AND asset_key=?) AND (SELECT COUNT(*) FROM media WHERE shop_id=?)<100 AND (SELECT COALESCE(SUM(byte_size),0) FROM media WHERE shop_id=?)+?<=262144000").bind(mediaId,state.shop.id,key,type.mime,data.length,type.kind,new Date(now).toISOString(),id,token,id,assetKey,state.shop.id,state.shop.id,data.length);
+    const allowed=capture?"'collecting','analyzing','failed'":"'collecting','analyzing'";
+    const insert=env.DB.prepare(`INSERT INTO media(id,shop_id,object_key,mime_type,byte_size,kind,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM instagram_import_jobs WHERE id=? AND claim_token=? AND status IN (${allowed})) AND NOT EXISTS(SELECT 1 FROM instagram_import_assets WHERE job_id=? AND asset_key=?) AND (SELECT COUNT(*) FROM media WHERE shop_id=?)<100 AND (SELECT COALESCE(SUM(byte_size),0) FROM media WHERE shop_id=?)+?<=262144000`).bind(mediaId,state.shop.id,key,type.mime,data.length,type.kind,new Date(now).toISOString(),id,token,id,assetKey,state.shop.id,state.shop.id,data.length);
     const link=env.DB.prepare('INSERT INTO instagram_import_assets(id,job_id,asset_key,media_id,content_hash,ready,created_at) SELECT ?,?,?,?,?,0,? WHERE EXISTS(SELECT 1 FROM media WHERE id=?) ON CONFLICT(job_id,asset_key) DO NOTHING').bind(assetId,id,assetKey,mediaId,contentHash,now,mediaId);
     await env.DB.batch([insert,link]);
     receipt=await first(env,'SELECT a.*,m.object_key,m.mime_type,m.byte_size,m.kind FROM instagram_import_assets a JOIN media m ON m.id=a.media_id WHERE a.job_id=? AND a.asset_key=?',id,assetKey);
@@ -173,14 +177,16 @@ async function assetUpload(request,env,id,now){
     // Durable media/object receipt precedes PUT. A cancelled in-flight write is
     // always private, has a known object key and is never attached to a product.
     await env.BUCKET.put(receipt.object_key,data,{httpMetadata:{contentType:receipt.mime_type}});
-    const live=await claimed(env,id,token);if(!live.active)return json({cancelled:true},409);
+    const live=await claimed(env,id,token);if(!live.active&&!(capture&&live.job.status==='failed'))return json({cancelled:true},409);
     await run(env,'UPDATE instagram_import_assets SET ready=1 WHERE id=?',receipt.id);
+    if(capture)await run(env,"UPDATE instagram_import_jobs SET updated_at=? WHERE id=? AND claim_token=? AND status IN ('collecting','analyzing')",now,id,token);
   }
   return json({media:{id:receipt.media_id,url:`/api/platform/media/${receipt.media_id}`,mimeType:receipt.mime_type,size:receipt.byte_size,kind:receipt.kind}});
 }
 
 async function worker(request,env,path,now,options){
   await bridgeAuth(request,env);if(request.method!=='POST')fail(405,'Use POST for worker commands.');
+  if(path==='seller-invite')return json(await createSellerInvite({env,data:await body(request),now:()=>now}));
   if(path.startsWith('prospects/')){await expire(env,now);return handleOutreachCommand({env,path:path.slice(10),data:await body(request),now,parseProfile:instagramProfile,submit:async(shop,input)=>submit(request,env,shop,shop.owner_user_id,now,input,{allowOffline:true})});}
   if(path==='provision'){
     const data=await body(request);strictObject(data,['ownerEmail','name','slug','instagramHandle']);
@@ -201,8 +207,8 @@ async function worker(request,env,path,now,options){
     const claimToken=crypto.randomUUID(),job=await first(env,"UPDATE instagram_import_jobs SET status='collecting',claim_token=?,started_at=?,updated_at=? WHERE id=? AND status='queued' AND NOT EXISTS(SELECT 1 FROM instagram_import_jobs WHERE status IN ('collecting','analyzing','applying')) AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE started_at>?)<5 RETURNING *",claimToken,now,now,queued.id,now-DAY);
     return json({job:job?{id:job.id,requestId:job.request_id,claimToken,shopSlug:queued.slug,profileUrl:job.profile_url,limit:job.post_limit}:null});
   }
-  const match=/^jobs\/([^/]+)\/(progress|assets|complete|fail)$/.exec(path);if(!match)fail(404,'Worker command not found.');
-  const [,id,action]=match;if(action==='assets')return assetUpload(request,env,id,now);if(action==='complete')return complete(request,env,id,now,options);
+  const match=/^jobs\/([^/]+)\/(progress|assets|sources|complete|fail)$/.exec(path);if(!match)fail(404,'Worker command not found.');
+  const [,id,action]=match;if(action==='assets')return assetUpload(request,env,id,now);if(action==='sources')return handleCapturedSourceUpload(request,env,id,now);if(action==='complete')return complete(request,env,id,now,options);
   const data=await body(request);strictObject(data,action==='progress'?['claimToken','stage','collected','analyzed','total','message']:['claimToken','error']);const state=await claimed(env,id,data.claimToken,{applying:true});
   if(!state.active)return json({job:view(state.job),cancelled:true});
   if(action==='fail'){
@@ -219,10 +225,10 @@ export async function handleInstagramImportRequest(request,env={},options={}){
   try{
     const path=new URL(request.url).pathname.replace(/^\/api\/platform\/instagram-imports\/?/,'').replace(/\/$/,''),now=Number(new Date(options.now?.()??Date.now()));
     if(path.startsWith('bridge/'))return await worker(request,env,path.slice(7),now,options);
-    const user=identity(request);if(!['GET','HEAD'].includes(request.method))sameOrigin(request);
-    const repository=options.repository??createD1Repository(env.DB),shop=await resolveSellerBootstrap(request,env,repository);if(!shop)fail(404,'Create your shop first.');await expire(env,now);
+    const user=await identity(request,env,options);if(!['GET','HEAD'].includes(request.method))sameOrigin(request);
+    const repository=options.repository??createD1Repository(env.DB),shop=await resolveAccessibleShop(request,env,repository,{...options,user});if(!shop)fail(404,'Create your shop first.');await expire(env,now);
     if(path===''&&request.method==='GET')return json({jobs:(await all(env,'SELECT * FROM instagram_import_jobs WHERE shop_id=? ORDER BY created_at DESC,id LIMIT 20',shop.id)).map(view),capability:await capability(env,shop,now)});
-    if(path===''&&request.method==='POST')return await submit(request,env,shop,user,now);
+    if(path===''&&request.method==='POST')return await submit(request,env,shop,user.id,now);
     const route=/^([^/]+)(?:\/(cancel))?$/.exec(path);if(!route)fail(404,'Import not found.');let job=await owned(env,route[1],shop);
     if(!route[2]&&request.method==='GET')return json({job:view(job)});
     if(route[2]==='cancel'&&request.method==='POST'){

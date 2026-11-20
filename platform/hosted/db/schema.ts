@@ -97,3 +97,33 @@ export const metricEvents = sqliteTable('metric_events', {
   day: text('day').notNull(), kind: text('kind').notNull(), productId: text('product_id'), mediaIndex: integer('media_index'),
   createdAt: integer('created_at').notNull(),
 }, table => [primaryKey({columns:[table.sessionHash,table.eventKey]}),index('metric_events_shop_day_kind_idx').on(table.shopId,table.day,table.kind),index('metric_events_product_session_idx').on(table.sessionHash,table.productId,table.kind)]);
+
+export const sellerAccounts = sqliteTable('seller_accounts', {
+  id:text('id').primaryKey(), email:text('email').notNull().unique(), displayName:text('display_name').notNull(),
+  passwordHash:text('password_hash').notNull(), createdAt:integer('created_at').notNull(),
+});
+export const sellerSessions = sqliteTable('seller_sessions', {
+  tokenHash:text('token_hash').primaryKey(), userId:text('user_id').notNull().references(()=>sellerAccounts.id),
+  createdAt:integer('created_at').notNull(), expiresAt:integer('expires_at').notNull(),
+}, table=>[index('seller_sessions_user_idx').on(table.userId,table.createdAt),index('seller_sessions_expiry_idx').on(table.expiresAt)]);
+export const sellerAuthRateLimits = sqliteTable('seller_auth_rate_limits', {
+  key:text('key').primaryKey(), windowStart:integer('window_start').notNull(), count:integer('count').notNull(), expiresAt:integer('expires_at').notNull(),
+}, table=>[index('seller_auth_rate_expiry_idx').on(table.expiresAt)]);
+export const shopMemberships = sqliteTable('shop_memberships', {
+  shopId:text('shop_id').notNull().references(()=>shops.id), userId:text('user_id').notNull(), role:text('role').notNull().default('owner'), createdAt:integer('created_at').notNull(),
+}, table=>[primaryKey({columns:[table.shopId,table.userId]}),index('shop_memberships_user_idx').on(table.userId,table.createdAt)]);
+export const sellerInvites = sqliteTable('seller_invites', {
+  id:text('id').primaryKey(), requestId:text('request_id').notNull().unique(), inputHash:text('input_hash').notNull(),
+  tokenHash:text('token_hash').notNull().unique(), shopId:text('shop_id').notNull().references(()=>shops.id), email:text('email').notNull(),
+  createdAt:integer('created_at').notNull(), expiresAt:integer('expires_at').notNull(),
+  consumedAt:integer('consumed_at'), consumedBy:text('consumed_by'), revokedAt:integer('revoked_at'),
+}, table=>[index('seller_invites_shop_email_idx').on(table.shopId,table.email)]);
+
+// Capture is durable before product analysis. Grouping can fail independently.
+export const instagramCapturedPosts = sqliteTable('instagram_captured_posts', {
+  id:text('id').primaryKey(), shopId:text('shop_id').notNull().references(()=>shops.id),
+  jobId:text('job_id').notNull().references(()=>instagramImportJobs.id), sourcePostId:text('source_post_id').notNull(),
+  sourceUrl:text('source_url').notNull(), position:integer('position').notNull(), caption:text('caption').notNull().default(''),
+  photoMediaIdsJson:text('photo_media_ids_json').notNull().default('[]'), videoMediaId:text('video_media_id').references(()=>media.id),
+  inputHash:text('input_hash').notNull(), capturedAt:text('captured_at').notNull(),
+},table=>[uniqueIndex('instagram_capture_source_idx').on(table.jobId,table.sourcePostId),uniqueIndex('instagram_capture_url_idx').on(table.jobId,table.sourceUrl),uniqueIndex('instagram_capture_position_idx').on(table.jobId,table.position),index('instagram_capture_shop_idx').on(table.shopId,table.capturedAt)]);

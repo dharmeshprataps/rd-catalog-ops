@@ -3,11 +3,26 @@ import { openSellerInsights, closeSellerInsights } from './insights.js';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const API = '/api/platform';
+const SHOP_SLUG = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
+const sellerRoute = location.pathname.match(/^\/seller(?:\/([a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])))?\/?$/);
+let selectedShopSlug = sellerRoute?.[1] || '';
+let inviteToken = '';
+if (location.hash) {
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const token = fragment.get('invite');
+  if (token && /^[a-f0-9]{64}$/.test(token)) inviteToken = token;
+  // Invitation secrets belong only in memory, never history or local storage.
+  history.replaceState(null, '', location.pathname + location.search);
+}
+let authMode = 'login';
+let authBusy = false;
+let workspaceVersion = 0;
 const productFields = ['title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category'];
 const shopFields = ['name', 'slug', 'instagramHandle', 'whatsappNumber', 'description'];
-const state = { user: null, shop: null, products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), uploadBatch: null, saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'photos', step: 'source', slugEdited: false, noticeTimer: null };
+const state = { user: null, shop: null, shops: [], products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), uploadBatch: null, saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'photos', step: 'source', slugEdited: false, noticeTimer: null };
 const profileImport = { capability: null, job: null, loading: false, submitting: false, cancelling: false, pending: null, baseline: '', timer: null, controller: null, session: 0, refreshed: new Set() };
 const ACTIVE_PROFILE_STATES = new Set(['queued', 'collecting', 'analyzing', 'applying']);
+let sourcesLoading = false;
 
 function setText(selector, value) { $(selector).textContent = String(value ?? ''); }
 function show(selector, visible = true) { $(selector).hidden = !visible; }
@@ -18,13 +33,18 @@ function errorMessage(data, fallback) {
   return fallback;
 }
 async function api(path, options = {}) {
-  const response = await fetch(`${API}${path}`, { credentials: 'same-origin', ...options, headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
+  const version = workspaceVersion;
+  const response = await fetch(`${API}${path}`, { credentials: 'same-origin', ...options, headers: { ...(selectedShopSlug ? { 'X-Catalog-Shop': selectedShopSlug } : {}), ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers } });
   const raw = await response.text();
   let result;
   try { result = raw ? JSON.parse(raw) : {}; } catch { result = {}; }
+  if (version !== workspaceVersion && path !== '/session' && !path.startsWith('/auth/')) {
+    const stale = new Error('This workspace session changed.'); stale.name = 'AbortError'; throw stale;
+  }
   if (!response.ok) {
     const error = new Error(errorMessage(result, raw || `Request failed (${response.status}).`));
     error.status = response.status;
+    if (response.status === 401 && !path.startsWith('/auth/')) profileImportSignedOut();
     throw error;
   }
   return result;
@@ -52,7 +72,10 @@ function reelUrl(value) {
     return `https://www.instagram.com${parsed.pathname.replace(/\/$/, '')}/`;
   } catch { return ''; }
 }
-function shopPath() { return `/s/${encodeURIComponent(state.shop.slug)}`; }
+function shopPath() {
+  const path=state.shop.cataloguePath;
+  return typeof path==='string'&&(/^\/preview\/[a-f0-9]{64}$/.test(path)||path===`/s/${state.shop.slug}`)?path:`/s/${encodeURIComponent(state.shop.slug)}`;
+}
 function mediaOf(product, kind) {
   if (kind === 'photo' && Array.isArray(product?.photos)) return product.photos.find(photo => photo.id === product.coverMediaId) || product.photos[0] || null;
   if (kind === 'video' && Array.isArray(product?.reels)) return product.reels.find(reel => reel.media)?.media || null;
@@ -131,27 +154,103 @@ function navigate(view, { force = false } = {}) {
   $('#main').focus({ preventScroll: true });
 }
 async function start() {
+  const version = ++workspaceVersion;
   closeSellerInsights();
   stopProfileImportPolling();
   ['loading', 'error', 'signin', 'onboarding'].forEach((name) => show(`#${name}-screen`, name === 'loading'));
   show('#workspace', false);
   show('#bottom-nav', false);
+  show('#account-controls', false);
+  state.user = null; state.shop = null; state.shops = [];
+  state.products = []; state.productsLoaded = false; state.productsLoading = false;
+  state.intakes.clear(); state.editor = null;
+  $('#product-grid').replaceChildren();
+  clearSavedSources();
   try {
+    if (!sellerRoute) throw new Error('This seller workspace link is invalid.');
     const data = await api('/session');
+    if (version !== workspaceVersion) return;
     state.user = data.user || null;
     state.shop = data.shop || null;
+    state.shops = Array.isArray(data.shops) ? data.shops.filter(shop => shop && SHOP_SLUG.test(shop.slug || '')) : state.shop ? [state.shop] : [];
     show('#loading-screen', false);
-    if (!state.user) { show('#signin-screen'); return; }
+    if (!state.user) { show('#signin-screen'); show('#auth-invite-note', Boolean(inviteToken)); return; }
     setText('#account-name', state.user.displayName || 'Your account');
-    show('#account-name');
+    show('#account-controls');
+    if (selectedShopSlug && (!state.shop || state.shop.slug !== selectedShopSlug)) throw new Error('This shop is not available to your account. Use the account invited to this shop.');
+    updateShopSwitcher();
     if (!state.shop) { show('#onboarding-screen'); return; }
+    selectWorkspacePath(state.shop.slug);
     initializeWorkspace();
   } catch (error) {
+    if (version !== workspaceVersion) return;
     show('#loading-screen', false);
     setText('#startup-error', error.message);
     show('#error-screen');
   }
 }
+function selectWorkspacePath(slug) {
+  if (!SHOP_SLUG.test(slug || '')) return;
+  selectedShopSlug = slug;
+  history.replaceState(null, '', `/seller/${encodeURIComponent(slug)}`);
+}
+function updateShopSwitcher() {
+  const select = $('#shop-switcher');
+  select.replaceChildren();
+  for (const shop of state.shops) {
+    const option = document.createElement('option');
+    option.value = shop.slug; option.textContent = shop.name || shop.slug;
+    option.selected = shop.slug === state.shop?.slug; select.append(option);
+  }
+  show('#shop-switcher-wrap', state.shops.length > 1);
+}
+function updateAuthMode() {
+  const signup = authMode === 'signup';
+  setText('#auth-submit', signup ? 'Create account' : 'Sign in');
+  setText('#auth-mode-label', signup ? 'Already have an account?' : 'New here?');
+  setText('#auth-mode-toggle', signup ? 'Sign in' : 'Create an account');
+  $('#auth-password').autocomplete = signup ? 'new-password' : 'current-password';
+  formError('#auth-error');
+}
+$('#auth-mode-toggle').addEventListener('click', () => {
+  if (authBusy) return;
+  authMode = authMode === 'login' ? 'signup' : 'login'; updateAuthMode();
+});
+$('#auth-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (authBusy || !event.currentTarget.reportValidity()) return;
+  authBusy = true; $('#auth-submit').disabled = true; $('#auth-mode-toggle').disabled = true;
+  formError('#auth-error');
+  try {
+    const body = { email: $('#auth-email').value.trim(), password: $('#auth-password').value, ...(inviteToken ? { inviteToken } : {}) };
+    const result = await api(`/auth/${authMode}`, { method: 'POST', body: JSON.stringify(body) });
+    $('#auth-password').value = '';
+    if (result.selectedShopSlug && SHOP_SLUG.test(result.selectedShopSlug)) selectWorkspacePath(result.selectedShopSlug);
+    inviteToken = '';
+    await start();
+  } catch (error) { formError('#auth-error', error.message); }
+  finally { authBusy = false; $('#auth-submit').disabled = false; $('#auth-mode-toggle').disabled = false; }
+});
+async function signOut() {
+  if (!canLeave()) return;
+  $('#signout-button').disabled = true; $('#switch-account').disabled = true;
+  try {
+    await api('/auth/logout', { method: 'POST', body: '{}' });
+    $('#auth-password').value = '';
+    profileImportSignedOut();
+    notice('Signed out.');
+  } catch (error) { notice(error.message); }
+  finally { $('#signout-button').disabled = false; $('#switch-account').disabled = false; }
+}
+$('#signout-button').addEventListener('click', signOut);
+$('#switch-account').addEventListener('click', signOut);
+$('#shop-switcher').addEventListener('change', event => {
+  const slug = event.target.value;
+  if (!SHOP_SLUG.test(slug) || !state.shops.some(shop => shop.slug === slug)) return;
+  if (!canLeave()) { event.target.value = state.shop?.slug || ''; return; }
+  location.assign(`/seller/${encodeURIComponent(slug)}`);
+});
+$('#auth-fields').disabled = false;
 function initializeWorkspace() {
   show('#onboarding-screen', false);
   show('#workspace');
@@ -162,7 +261,53 @@ function initializeWorkspace() {
   navigate('collection', { force: true });
   loadProducts();
   loadProfileImports();
+  loadSavedSources();
 }
+function clearSavedSources() {
+  $('#saved-source-grid').replaceChildren();
+  $('#saved-sources').open = false;
+  show('#saved-sources', false);
+  sourcesLoading = false;
+}
+function sourcePhotoUrl(value) {
+  try {
+    const url = new URL(value, location.origin);
+    return url.origin === location.origin && /^\/api\/platform\/media\/[a-f0-9-]{36}$/i.test(url.pathname) && !url.search && !url.hash ? url.href : '';
+  } catch { return ''; }
+}
+async function loadSavedSources() {
+  if (!state.user || !state.shop || sourcesLoading) return;
+  const version = workspaceVersion;
+  sourcesLoading = true; $('#refresh-sources').disabled = true;
+  try {
+    const data = await api('/sources');
+    if (version !== workspaceVersion || !state.user) return;
+    if (!Array.isArray(data.sources) || data.sources.length > 100 || !data.summary) throw new Error('Saved content could not be read. Please refresh.');
+    const sources = data.sources, summary = data.summary;
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+    setText('#saved-source-count', `${count(summary.captured)} posts`);
+    setText('#saved-source-summary', `${count(summary.captured)} posts · ${count(summary.photos)} photos · ${count(summary.videos)} videos saved to this shop.`);
+    const grid = $('#saved-source-grid'); grid.replaceChildren();
+    for (const source of sources) {
+      const card = document.createElement('article'); card.className = 'saved-source-card';
+      const photos = (Array.isArray(source.photos) ? source.photos : []).slice(0, 4);
+      const picture = photos.map(photo => sourcePhotoUrl(photo?.url)).find(Boolean);
+      if (picture) { const image = document.createElement('img'); image.src = picture; image.alt = 'Saved Instagram post'; image.loading = 'lazy'; card.append(image); }
+      const copy = document.createElement('div');
+      appendText(copy, 'p', `Post ${Number.isInteger(source.order) ? source.order + 1 : ''} · ${photos.length} ${photos.length === 1 ? 'photo' : 'photos'}${source.video ? ' · video saved' : ''}`, 'saved-source-meta');
+      if (source.caption) appendText(copy, 'p', String(source.caption).slice(0, 350), 'saved-source-caption');
+      if (source.importStatus) appendText(copy, 'p', `Import: ${String(source.importStatus).slice(0, 40)}`, 'helper');
+      const original = reelUrl(typeof source.url === 'string' ? source.url : '');
+      if (original) { const link = document.createElement('a'); link.href = original; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Open original post'; link.className = 'text-link'; copy.append(link); }
+      card.append(copy); grid.append(card);
+    }
+    formError('#saved-source-error'); show('#saved-sources', sources.length > 0);
+  } catch (error) {
+    if (version !== workspaceVersion || !state.user || error.name === 'AbortError') return;
+    if (error.status !== 404) { show('#saved-sources'); formError('#saved-source-error', error.message); }
+  } finally { if (version === workspaceVersion) { sourcesLoading = false; $('#refresh-sources').disabled = false; } }
+}
+$('#refresh-sources').addEventListener('click', loadSavedSources);
 function updateShopIdentity() {
   setText('#collection-eyebrow', state.shop.name || 'YOUR SHOP');
   setText('#settings-account-name', state.user.displayName || 'your account');
@@ -204,6 +349,9 @@ $('#create-shop-form').addEventListener('submit', async (event) => {
     button.textContent = 'Creating your shop…';
     const result = await api('/shop', { method: 'POST', body: JSON.stringify(value) });
     state.shop = result.shop || result;
+    state.shops = [state.shop];
+    selectWorkspacePath(state.shop.slug);
+    updateShopSwitcher();
     initializeWorkspace();
     notice('Your shop is ready. Add your first product when you’re ready.');
   } catch (error) { formError('#create-shop-error', error.message); }
@@ -222,6 +370,10 @@ $('#shop-form').addEventListener('submit', async (event) => {
     setText('#shop-save-state', 'Saving…');
     const result = await api('/shop', { method: 'PATCH', body: JSON.stringify(value) });
     state.shop = result.shop || result;
+    selectWorkspacePath(state.shop.slug);
+    const existingIndex = state.shops.findIndex(shop => shop.id === state.shop.id);
+    if (existingIndex >= 0) state.shops[existingIndex] = state.shop;
+    updateShopSwitcher();
     fillShop();
     setText('#shop-save-state', 'Saved');
   } catch (error) { formError('#shop-error', error.message); setText('#shop-save-state', 'Changes haven’t been saved.'); }
@@ -244,6 +396,7 @@ $('#copy-shop-link').addEventListener('click', async () => {
 
 async function loadProducts() {
   if (state.productsLoading) return;
+  const version = workspaceVersion;
   state.productsLoading = true;
   show('#collection-loading');
   show('#collection-error', false);
@@ -251,14 +404,17 @@ async function loadProducts() {
   show('#collection-empty', false); show('#search-empty', false);
   try {
     const [data, intakeData] = await Promise.all([api('/products'), api('/intake')]);
+    if (version !== workspaceVersion || !state.user || !state.shop) return;
     state.products = Array.isArray(data.products) ? data.products : [];
     state.intakes = new Map((Array.isArray(intakeData.intakes) ? intakeData.intakes : []).map((intake) => [intake.productId, intake]));
     state.productsLoaded = true;
     renderProducts();
   } catch (error) {
+    if (version !== workspaceVersion || !state.user) return;
     setText('#collection-error-text', error.message);
     show('#collection-error');
   } finally {
+    if (version !== workspaceVersion) return;
     state.productsLoading = false;
     show('#collection-loading', false);
     $('#product-grid').setAttribute('aria-busy', 'false');
@@ -333,11 +489,26 @@ function stopProfileImportPolling() {
   profileImport.session += 1;
 }
 function profileImportSignedOut() {
+  workspaceVersion += 1;
   closeSellerInsights();
   stopProfileImportPolling();
-  state.user = null; state.shop = null;
+  state.user = null; state.shop = null; state.shops = [];
+  state.products = []; state.productsLoaded = false; state.productsLoading = false; state.editor = null; state.intakes.clear();
+  state.importPlan = null; state.importStop = true; state.importing = false;
+  if (state.uploadBatch) state.uploadBatch.stop = true;
+  for (const upload of state.uploads.values()) upload.xhr.abort();
+  $('#product-grid').replaceChildren();
+  clearSavedSources();
+  $('#product-form').reset(); $('#shop-form').reset();
+  $('#photo-gallery').replaceChildren(); $('#reel-gallery').replaceChildren();
+  $('#cover-preview').removeAttribute('src');
+  $('#video-preview').pause(); $('#video-preview').removeAttribute('src');
+  $('#gallery-image-full').removeAttribute('src');
+  if ($('#gallery-image-dialog').open) $('#gallery-image-dialog').close();
   profileImport.job = null; profileImport.capability = null; profileImport.pending = null;
-  show('#workspace', false); show('#bottom-nav', false); show('#account-name', false); show('#signin-screen');
+  ['#workspace', '#bottom-nav', '#account-controls', '#onboarding-screen', '#error-screen', '#loading-screen'].forEach(selector => show(selector, false));
+  show('#signin-screen'); show('#auth-invite-note', Boolean(inviteToken));
+  authMode = 'login'; updateAuthMode();
   notice('Sign in again to view your shop and import progress.');
 }
 function renderProfileImport() {
@@ -374,10 +545,13 @@ function renderProfileImport() {
 }
 function rememberProfileJob(job) {
   if (!job || typeof job.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(job.id) || !['queued', 'collecting', 'analyzing', 'applying', 'completed', 'failed', 'cancelled'].includes(job.status)) throw new Error('The server returned an invalid import status. Check the connection again.');
+  const previousCollected = profileImport.job?.collected || 0;
   profileImport.job = job;
+  if (Number.isInteger(job.collected) && job.collected > previousCollected) loadSavedSources();
   if (!ACTIVE_PROFILE_STATES.has(job.status) && !profileImport.refreshed.has(job.id)) {
     profileImport.refreshed.add(job.id);
     loadProducts();
+    loadSavedSources();
   }
 }
 function scheduleProfileImportPoll() {
@@ -796,11 +970,13 @@ function uploadFile(file, kind) {
     state.uploads.set(kind, record); updateBusy();
     const finish = () => { if (state.uploads.get(kind) === record) { state.uploads.delete(kind); updateBusy(); } };
     xhr.open('POST', `${API}/uploads`); xhr.timeout = 180000;
+    xhr.withCredentials = true;
+    if (selectedShopSlug) xhr.setRequestHeader('X-Catalog-Shop', selectedShopSlug);
     xhr.upload.addEventListener('progress', event => { if (event.lengthComputable) $('#gallery-upload-progress').value = Math.round(event.loaded / event.total * 100); });
     xhr.addEventListener('load', () => {
       finish(); let data = {};
       try { data = JSON.parse(xhr.responseText || '{}'); } catch { /* The API error below remains visible. */ }
-      if (xhr.status < 200 || xhr.status >= 300) { const error = new Error(errorMessage(data, `Upload failed (${xhr.status}).`)); error.status = xhr.status; reject(error); return; }
+      if (xhr.status < 200 || xhr.status >= 300) { const error = new Error(errorMessage(data, `Upload failed (${xhr.status}).`)); error.status = xhr.status; if (xhr.status === 401) profileImportSignedOut(); reject(error); return; }
       if (!data.media?.id || !safeUrl(data.media.url) || data.media.kind !== kind) { reject(new Error('The server did not confirm a usable uploaded file.')); return; }
       resolve({ ...data.media, url: safeUrl(data.media.url) });
     });
@@ -988,6 +1164,7 @@ $$('[data-view]').forEach((button) => button.addEventListener('click', () => nav
 $('#editor-back').addEventListener('click', () => navigate('collection'));
 $('#configure-whatsapp').addEventListener('click', () => navigate('shop'));
 $('#retry-session').addEventListener('click', start);
+document.addEventListener('seller-auth-expired', profileImportSignedOut);
 window.addEventListener('beforeunload', (event) => {
   if (currentDirty() || state.uploads.size || state.uploadBatch || state.saving || state.importing) { event.preventDefault(); event.returnValue = ''; }
 });

@@ -21,6 +21,7 @@ export function normalizeOutreachProfile(value){
 }
 function validateProspect(p){
   if(!p||!UUID.test(p.id||'')||!TOKEN.test(p.previewToken||'')||p.previewPath!==`/preview/${p.previewToken}`||!STATUS.has(p.status))throw safeError();
+  if(p.sellerPath!==undefined&&p.sellerPath!==`/seller/${p.shopSlug}`)throw safeError();
   const profile=normalizeOutreachProfile(p.profileUrl);
   if(profile.handle!==p.profileHandle||p.profileUrl!==profile.url||typeof p.shopSlug!=='string'||!/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(p.shopSlug))throw safeError();
   if(p.job&&(!UUID.test(p.job.id||'')||p.job.limit!==30||!['queued','collecting','analyzing','applying','completed','failed','cancelled'].includes(p.job.status)))throw safeError();
@@ -50,7 +51,7 @@ export function createOutreachClient({settings,fetch:fetcher=globalThis.fetch,wa
   const result=p=>{
     validateProspect(p);
     const previewUrl=new URL(p.previewPath,config.origin).href;
-    return {prospect:p,previewUrl,...(p.status==='ready'?{outreachDraft:`Hi! We prepared a sample catalogue from your public Instagram posts so you can see how your collection could look in one browsable link: ${previewUrl}\n\nThis is an independent demo with product details awaiting your confirmation. Would you like us to walk you through it?`}:{})};
+    return {prospect:p,previewUrl,sellerUrl:new URL(`/seller/${p.shopSlug}`,config.origin).href,...(p.status==='ready'?{outreachDraft:`Hi! We prepared a sample catalogue from your public Instagram posts so you can see how your collection could look in one browsable link: ${previewUrl}\n\nThis is an independent demo with product details awaiting your confirmation. Would you like us to walk you through it?`}:{})};
   };
   return {
     async prepare(profile,requestId=randomUUID()){

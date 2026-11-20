@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX `instagram_capture_url_idx` ON `instagram_captured_posts` (`job_id`,`source_url`);--> statement-breakpoint
+CREATE UNIQUE INDEX `instagram_capture_position_idx` ON `instagram_captured_posts` (`job_id`,`position`);

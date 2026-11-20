@@ -54,7 +54,7 @@ const publishFacts = {title:'Seller-confirmed dress',price:'2499',sizes:['M','L'
 
 test('anonymous session is public; every owner API requires a stable platform identity',async () => {
   const f=fixture();
-  assert.deepEqual(await (await f.request('session',{id:null})).json(),{user:null,shop:null});
+  assert.deepEqual(await (await f.request('session',{id:null})).json(),{user:null,shop:null,shops:[]});
   for (const [path,method,data] of [['products','GET'],['products','POST',{}],['products/id','PATCH',{version:1}],['shop','POST',{name:'X',slug:'xxx'}],['uploads','POST']]) {
     assert.equal((await f.request(path,{method,id:null,data})).status,401);
   }

@@ -88,9 +88,10 @@ async function loadInsights() {
   activeController?.abort(); const controller = new AbortController(); activeController = controller; const version = ++requestVersion;
   $('#insights-status').textContent = 'Loading your shop insights…'; $('#insights-error').hidden = true; $('#insights-refresh').disabled = true;
   try {
-    const response = await fetch(`/api/platform/insights?days=${selectedDays}`, {credentials:'same-origin',cache:'no-store',signal:controller.signal});
+    const response = await fetch(`/api/platform/insights?days=${selectedDays}`, {credentials:'same-origin',cache:'no-store',signal:controller.signal,headers:{'X-Catalog-Shop':currentShop}});
     const data = await response.json();
     if (controller.signal.aborted || version !== requestVersion || root.hidden) return;
+    if (response.status === 401) { document.dispatchEvent(new Event('seller-auth-expired')); return; }
     if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Insights are temporarily unavailable.');
     render(data); $('#insights-status').textContent = `Past ${selectedDays} days · refresh to see the latest activity`;
   } catch (error) {

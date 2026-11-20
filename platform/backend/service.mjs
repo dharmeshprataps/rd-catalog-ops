@@ -3,7 +3,9 @@ import { Buffer } from 'node:buffer';
 import { decodeQueueImage } from './tryon-queue.mjs';
 import { CatalogError as HttpError, fail, plain, strictObject, createCatalogProduct, updateCatalogProduct, productView, publicProduct } from './catalog-commands.mjs';
 import { submitCatalogIntake, listCatalogIntakes } from './intake.mjs';
-import { resolveSellerBootstrap } from './seller-bootstrap.mjs';
+import { resolveSellerIdentity } from './seller-auth.mjs';
+import { resolveAccessibleShop, listAccessibleShops, canAccessShop } from './shop-access.mjs';
+import { listStoredInstagramSources } from './instagram-captures.mjs';
 export { canonicalReelUrl } from './catalog-commands.mjs';
 
 const MAX_JSON = 16 * 1024;
@@ -16,14 +18,7 @@ const json = (data,status = 200,extraHeaders = {}) => new Response(JSON.stringif
 const nowDate = (options) => { const value = options.now?.() ?? new Date(); return value instanceof Date ? value : new Date(value); };
 const stamp = (options) => nowDate(options).toISOString();
 const newId = () => crypto.randomUUID();
-function identity(request) {
-  const id = request.headers.get('oai-authenticated-user-id');
-  if (!id || id.length > 256 || /[\u0000-\u001f\u007f]/.test(id)) return null;
-  const email = request.headers.get('oai-authenticated-user-email') ?? '';
-  const displayName = email.split('@')[0].replace(/[<>\u0000-\u001f\u007f]/g,'').slice(0,80) || 'Seller';
-  return {id,displayName};
-}
-function requireUser(request) { const user = identity(request); if (!user) fail(401,'Sign in to manage your shop.'); return user; }
+async function requireUser(request,env,options={}) { const user = await resolveSellerIdentity(request,env,options); if (!user) fail(401,'Sign in to manage your shop.'); return user; }
 function requireOrigin(request) {
   const origin = request.headers.get('origin');
   if (!origin || origin !== new URL(request.url).origin || request.headers.get('sec-fetch-site') === 'cross-site') fail(403,'This request must come from this site.');
@@ -64,8 +59,15 @@ function shopInput(data,existing) {
   return result;
 }
 const shopView = (shop) => shop ? {id:shop.id,name:shop.name,slug:shop.slug,instagramHandle:shop.instagram_handle,whatsappNumber:shop.whatsapp_number,description:shop.description} : null;
+async function selectedShopView(shop,env){
+  const view=shopView(shop);if(!view||!env.DB?.prepare)return view;
+  const row=await env.DB.prepare("SELECT p.preview_token,p.revoked_at,(SELECT COUNT(*) FROM products WHERE shop_id=s.id AND status='published') AS published FROM shops s LEFT JOIN outreach_prospects p ON p.shop_id=s.id AND p.placeholder_owner_id=s.owner_user_id WHERE s.id=?").bind(shop.id).first();
+  view.sellerPath=`/seller/${shop.slug}`;
+  view.cataloguePath=row?.preview_token&&!row.revoked_at&&Number(row.published)===0?`/preview/${row.preview_token}`:`/s/${shop.slug}`;
+  return view;
+}
 const mediaView = (media) => media ? {id:media.id,url:`/api/platform/media/${media.id}`,mimeType:media.mime_type,size:media.byte_size,kind:media.kind} : null;
-async function requireShop(request,repository,env) { requireUser(request); const shop = await resolveSellerBootstrap(request,env,repository); if (!shop) fail(404,'Create your shop first.'); return shop; }
+async function requireShop(request,repository,env,options={}) { const user=options.user??await requireUser(request,env,options); const shop = await resolveAccessibleShop(request,env,repository,{...options,user}); if (!shop) fail(404,'Create your shop first.'); return shop; }
 export function validateMediaBytes(bytes) {
   const type = sniff(bytes);
   if (bytes.length > type.limit) fail(413,type.kind === 'photo' ? 'Photos must be 8 MiB or smaller.' : 'Videos must be 25 MiB or smaller.');
@@ -136,12 +138,12 @@ function byteRange(header,size) {
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || start > end) return false;
   return {offset:start,length:Math.min(end,size - 1) - start + 1};
 }
-async function serveMedia(request,env,repository,id) {
+async function serveMedia(request,env,repository,id,options={}) {
   if (!ID.test(id)) fail(404,'Media not found.');
   const media = await repository.getMedia(id);
   if (!media) fail(404,'Media not found.');
   const published = await repository.isMediaPublished(id);
-  if (!published) { const user = identity(request); const shop = user ? await repository.getShopByOwner(user.id) : null; if (!shop || shop.id !== media.shop_id) fail(404,'Media not found.'); }
+  if (!published && !await canAccessShop(request,env,repository,media.shop_id,options)) fail(404,'Media not found.');
   if (!env.BUCKET?.get) fail(503,'Media storage is unavailable.');
   const range = byteRange(request.headers.get('range'),media.byte_size);
   const headers = {'content-type':media.mime_type,'x-content-type-options':'nosniff','accept-ranges':'bytes','cache-control':'private, no-store','content-disposition':'inline','cross-origin-resource-policy':'same-origin'};
@@ -161,7 +163,7 @@ async function serveMedia(request,env,repository,id) {
   return new Response(body,{status:range ? 206 : 200,headers});
 }
 
-/** Identity headers are supplied by the Sites auth boundary; there is no alternate header or dev bypass. */
+/** Password sessions and legacy Sites identities share the same shop authorization. */
 export async function handlePlatformRequest(request,env = {},options = {}) {
   try {
     const url = new URL(request.url);
@@ -169,26 +171,28 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
     const method = request.method.toUpperCase();
     if (['POST','PATCH','PUT','DELETE'].includes(method)) requireOrigin(request);
     if (path === 'session' && method === 'GET') {
-      const user = identity(request);
-      if (!user) return json({user:null,shop:null});
+      const user = await resolveSellerIdentity(request,env,options);
+      if (!user) return json({user:null,shop:null,shops:[]});
       const repository = options.repository ?? createD1Repository(env.DB);
-      return json({user,shop:shopView(await resolveSellerBootstrap(request,env,repository))});
+      const shop=await resolveAccessibleShop(request,env,repository,{...options,user});
+      const shops=await listAccessibleShops(request,env,repository,{...options,user});
+      return json({user,shop:await selectedShopView(shop,env),shops:shops.map(shopView)});
     }
-    if (path === 'shop' || path === 'products' || path === 'uploads' || path === 'intake' || /^products\/[^/]+$/.test(path)) requireUser(request);
+    let user;
+    if (path === 'shop' || path === 'products' || path === 'uploads' || path === 'intake' || path === 'sources' || /^products\/[^/]+$/.test(path)) user=await requireUser(request,env,options);
     const repository = options.repository ?? createD1Repository(env.DB);
     if (path === 'shop' && ['POST','PATCH'].includes(method)) {
-      const user = requireUser(request);
-      const existing = await resolveSellerBootstrap(request,env,repository);
+      const existing = await resolveAccessibleShop(request,env,repository,{...options,user});
       if (method === 'POST' && existing) fail(409,'You already have a shop.');
       if (method === 'PATCH' && !existing) fail(404,'Create your shop first.');
       const date = stamp(options);
       const shop = shopInput(await readJSON(request),existing ?? {id:newId(),owner_user_id:user.id,name:'',slug:'',instagram_handle:'',whatsapp_number:'',description:'',created_at:date});
       shop.updated_at = date;
       const saved = await repository[existing ? 'updateShop' : 'createShop'](shop);
-      return json({shop:shopView(saved)},existing ? 200 : 201);
+      return json({shop:await selectedShopView(saved,env)},existing ? 200 : 201);
     }
     if (path === 'products' && method === 'GET') {
-      const shop = await requireShop(request,repository,env);
+      const shop = await requireShop(request,repository,env,{...options,user});
       const [products,files]=await Promise.all([repository.listProducts(shop.id),repository.listMedia?.(shop.id)]);
       // One request-local tenant cache avoids a database request per product at
       // the supported 500-product limit. Media objects never cross requests.
@@ -196,27 +200,30 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       const viewRepository=owned?{...repository,getMediaMany:async ids=>[...new Set(ids)].map(id=>owned.get(id)).filter(Boolean)}:repository;
       return json({products:await Promise.all(products.map(item=>productView(item,viewRepository)))});
     }
+    if (path === 'sources' && method === 'GET') {
+      return json(await listStoredInstagramSources(env,await requireShop(request,repository,env,{...options,user})));
+    }
     if (path === 'products' && method === 'POST') {
-      const shop=await requireShop(request,repository,env);
+      const shop=await requireShop(request,repository,env,{...options,user});
       const saved=await createCatalogProduct({repository,shop,data:await readJSON(request),now:options.now});
       return json({product:await productView(saved,repository)},201);
     }
     const productRoute=/^products\/([^/]+)$/.exec(path);
     if(productRoute&&method==='PATCH'){
-      const shop=await requireShop(request,repository,env);
+      const shop=await requireShop(request,repository,env,{...options,user});
       const saved=await updateCatalogProduct({repository,shop,id:productRoute[1],data:await readJSON(request),now:options.now});
       return json({product:await productView(saved,repository)});
     }
     if(path==='intake'&&method==='GET'){
-      const shop=await requireShop(request,repository,env);
+      const shop=await requireShop(request,repository,env,{...options,user});
       return json({intakes:await listCatalogIntakes({repository,shop})});
     }
     if(path==='intake'&&method==='POST'){
-      const shop=await requireShop(request,repository,env);
+      const shop=await requireShop(request,repository,env,{...options,user});
       const result=await submitCatalogIntake({repository,shop,data:await readJSON(request),now:options.now});
       return json(result,result.created?201:200);
     }
-    if (path === 'uploads' && method === 'POST') return await upload(request,env,repository,await requireShop(request,repository,env),options);
+    if (path === 'uploads' && method === 'POST') return await upload(request,env,repository,await requireShop(request,repository,env,{...options,user}),options);
     const publicRoute = /^shop\/([a-z0-9-]{3,64})$/.exec(path);
     if (publicRoute && method === 'GET') {
       const shop = await repository.getShopBySlug(publicRoute[1]);
@@ -224,7 +231,7 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       return json({seller:{name:shop.name,handle:shop.instagram_handle,slug:shop.slug,whatsappNumber:shop.whatsapp_number,description:shop.description},products:(await repository.listProducts(shop.id,true)).map(publicProduct)});
     }
     const mediaRoute = /^media\/([^/]+)$/.exec(path);
-    if (mediaRoute && ['GET','HEAD'].includes(method)) return await serveMedia(request,env,repository,mediaRoute[1]);
+    if (mediaRoute && ['GET','HEAD'].includes(method)) return await serveMedia(request,env,repository,mediaRoute[1],options);
     fail(404,'Not found.');
   } catch (error) {
     if (error instanceof HttpError) return json({error:error.message},error.status);

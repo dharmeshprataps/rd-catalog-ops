@@ -67,6 +67,42 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
     if(await realpath(directory)!==directory)throw safeError();const file=path.join(directory,filename);if(await realpath(file)!==file)throw safeError();
     const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW);try{const info=await fd.stat();if(!info.isFile()||info.size>25*1024*1024)throw safeError();const bytes=await fd.readFile();const type=validateMediaBytes(bytes);return {bytes,type};}finally{await fd.close();}
   };
+  const captureSources=async(receipt)=>{
+    if(receipt.sourceCaptureComplete)return {status:'captured'};
+    let batch;
+    try{batch=await readPrivate(path.join(root,'workspace','batches',receipt.batchId,'batch.json'),8*1024*1024);}catch(cause){if(cause.code==='ENOENT')return {status:'waiting'};throw cause;}
+    if(batch.id!==receipt.batchId||batch.import?.status!=='complete')return {status:'waiting'};
+    const posts=(batch.sourcePosts||[]).filter(post=>post.status==='captured').slice(0,receipt.limit);
+    if(!posts.length)return {status:'waiting'};
+    const files=new Map();let size=0;
+    receipt.capturedUploads??={};
+    const add=async(filename,kind)=>{
+      if(!filename||files.has(filename)||files.size>=100)return;
+      let asset;try{asset=await readAsset(receipt.batchId,filename);}catch{return;}
+      if(asset.type.kind!==kind||size+asset.bytes.length>250*1024*1024)return;
+      size+=asset.bytes.length;
+      files.set(filename,{kind,assetKey:stableUUID(`${receipt.id}:${filename}`),sha256:hash(asset.bytes)});
+    };
+    // Preserve a representative photo for every post before extra angles/videos.
+    for(const post of posts)await add(post.images?.[0]?.filename,'photo');
+    for(const post of posts)for(const photo of (post.images||[]).slice(1,4))await add(photo.filename,'photo');
+    for(const post of posts)if(verifiedVideo(post.video))await add(post.video.filename,'video');
+    for(const [filename,file]of files){
+      if(stopping)return {status:'waiting'};
+      if(receipt.capturedUploads[file.assetKey]||receipt.captureStorageLimited)continue;
+      const {bytes,type}=await readAsset(receipt.batchId,filename);if(hash(bytes)!==file.sha256)throw safeError();
+      const form=new FormData();form.set('claimToken',receipt.claimToken);form.set('assetKey',file.assetKey);form.set('purpose','source-capture');form.set('file',new Blob([bytes],{type:type.mime}),filename);
+      try{
+        const response=await remote(`jobs/${receipt.id}/assets`,form,true);
+        if(!UUID.test(response?.media?.id||''))throw safeError();
+        receipt.capturedUploads[file.assetKey]=response.media.id;await save(receipt);
+      }catch(cause){if(cause.status!==429)throw cause;receipt.captureStorageLimited=true;await save(receipt);}
+    }
+    const uploaded=filename=>receipt.capturedUploads[files.get(filename)?.assetKey];
+    const sources=posts.map((post,index)=>({sourcePostId:post.id,url:canonicalInstagramUrl(post.url),position:index,caption:String(post.caption||'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,' ').slice(0,5000),photoMediaIds:[...new Set((post.images||[]).slice(0,4).map(photo=>uploaded(photo.filename)).filter(Boolean))],videoMediaId:verifiedVideo(post.video)?uploaded(post.video.filename)||null:null}));
+    for(let index=0;index<sources.length;index+=8)await remote(`jobs/${receipt.id}/sources`,{claimToken:receipt.claimToken,sources:sources.slice(index,index+8)});
+    receipt.sourceCaptureComplete=true;await save(receipt);return {status:'captured',posts:sources.length};
+  };
   const prepareResult=async(receipt)=>{
     const batchFile=path.join(root,'workspace','batches',receipt.batchId,'batch.json');
     if(await realpath(path.dirname(batchFile))!==path.dirname(batchFile))throw safeError();
@@ -102,7 +138,7 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
       bindings[index].reels.push({url:reel.url,...(videoAssetKey?{videoAssetKey}:{})});
     }
     const result={galleryVersion:1,plan,files:[...descriptors.values()],bindings,mediaWarning};
-    await privateJSON(resultFile(receipt.id),result);receipt.resultHash=hash(JSON.stringify(result));receipt.uploaded={};receipt.phase='upload-pending';await save(receipt);return result;
+    await privateJSON(resultFile(receipt.id),result);receipt.resultHash=hash(JSON.stringify(result));receipt.uploaded={...(receipt.capturedUploads||{})};receipt.phase='upload-pending';await save(receipt);return result;
   };
   const uploadResult=async(receipt)=>{
     let result;try{result=await readPrivate(resultFile(receipt.id),4*1024*1024);if(hash(JSON.stringify(result))!==receipt.resultHash)throw safeError();}catch{return fail(receipt,'upload-failed');}
@@ -159,6 +195,9 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
       for(;;){
         if(stopping){await pipeline.cancelJob?.(local.id);return fail(receipt);}
         const current=await pipeline.getJob(local.id),remoteState=await progress(receipt,current);if(remoteState.cancelled)return cancel(receipt);
+        // Captures are transferred before the grouping result is required.
+        // A transfer problem never causes a second account-backed analysis.
+        await captureSources(receipt).catch(()=>{});
         if(current.status==='complete'){await prepareResult(receipt);return uploadResult(receipt);}
         if(!['queued','running'].includes(current.status))return fail(receipt,failureCode(current));
         await wait(pollMs);
@@ -183,15 +222,17 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
   };
   return {
     async check(){return readiness(await pipeline.capabilities());},runOnce,
+    async captureSavedJob(id){return withLock(async()=>captureSources(await load(id)));},
     async run(){while(!stopping){try{await runOnce();}catch{}if(!stopping)await wait(heartbeatMs);}await heartbeat(false).catch(()=>{});},
     async stop(){stopping=true;if(activeLocalId)await pipeline.cancelJob?.(activeLocalId).catch(()=>{});}
   };
 }
 
 export async function main(argv=process.argv.slice(2),{root=process.cwd(),environment=process.env,log=console.log}={}){
-  let filename='.env.bridge',mode='run';for(let i=0;i<argv.length;i++){if(argv[i]==='--config'&&argv[i+1])filename=argv[++i];else if(argv[i]==='--check')mode='check';else if(argv[i]==='--once')mode='once';else throw safeError();}
+  let filename='.env.bridge',mode='run',captureId;for(let i=0;i<argv.length;i++){if(argv[i]==='--config'&&argv[i+1])filename=argv[++i];else if(argv[i]==='--check')mode='check';else if(argv[i]==='--once')mode='once';else if(argv[i]==='--capture-job'&&UUID.test(argv[i+1]||'')){mode='capture';captureId=argv[++i];}else throw safeError();}
   const settings=await loadBridgeSettings(root,filename,environment),bridge=createInstagramBridge({root,settings});
   if(mode==='check'){const result=await bridge.check();log(JSON.stringify(result));return result;}
+  if(mode==='capture'){const result=await bridge.captureSavedJob(captureId);log(JSON.stringify(result));return result;}
   const stop=()=>bridge.stop().catch(()=>{});process.once('SIGINT',stop);process.once('SIGTERM',stop);
   try{if(mode==='once'){const result=await bridge.runOnce();log(JSON.stringify(result));return result;}log('The private Instagram import worker is running.');await bridge.run();}finally{process.removeListener('SIGINT',stop);process.removeListener('SIGTERM',stop);}
 }

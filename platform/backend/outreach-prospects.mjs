@@ -1,6 +1,7 @@
 /** Operator-prepared outreach samples are separate from seller publication. */
 import { fail, plain, strictObject, canonicalReelUrl } from './catalog-commands.mjs';
 import { storedProductGallery, coverFirstPhotoIds } from './product-gallery.mjs';
+import { capturedProspectRows } from './instagram-captures.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const TOKEN=/^[a-f0-9]{64}$/;
@@ -12,7 +13,7 @@ const clean=(value,max=2000)=>String(value??'').replace(/[\u0000-\u0008\u000b\u0
 const response=(value,status=200,method='GET')=>new Response(method==='HEAD'?null:JSON.stringify(value),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'private, no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-robots-tag':'noindex, nofollow'}});
 const SELECT="SELECT p.*,s.slug,s.name,s.owner_user_id,j.id AS job_id,j.status AS job_status,j.post_limit,j.collected,j.analyzed,j.total,j.created_count,j.reused_count,j.error AS job_error,j.updated_at AS job_updated_at FROM outreach_prospects p JOIN shops s ON s.id=p.shop_id LEFT JOIN instagram_import_jobs j ON j.shop_id=p.shop_id AND j.request_id=p.import_request_id";
 const state=row=>row.revoked_at?'revoked':row.job_status==='completed'?'ready':['failed','cancelled'].includes(row.job_status)?row.job_status:'preparing';
-const view=row=>({id:row.id,profileHandle:row.profile_handle,profileUrl:row.profile_url,shopSlug:row.slug,previewToken:row.preview_token,previewPath:`/preview/${row.preview_token}`,status:state(row),job:row.job_id?{id:row.job_id,status:row.job_status,limit:row.post_limit,collected:row.collected,analyzed:row.analyzed,total:row.total,created:row.created_count,reused:row.reused_count,error:row.job_error||''}:null,createdAt:stamp(row.created_at),updatedAt:stamp(row.job_updated_at??row.updated_at)});
+const view=row=>({id:row.id,profileHandle:row.profile_handle,profileUrl:row.profile_url,shopSlug:row.slug,previewToken:row.preview_token,previewPath:`/preview/${row.preview_token}`,sellerPath:`/seller/${row.slug}`,status:state(row),job:row.job_id?{id:row.job_id,status:row.job_status,limit:row.post_limit,collected:row.collected,analyzed:row.analyzed,total:row.total,created:row.created_count,reused:row.reused_count,error:row.job_error||''}:null,createdAt:stamp(row.created_at),updatedAt:stamp(row.job_updated_at??row.updated_at)});
 
 export async function handleOutreachCommand({env,path,data,now,parseProfile,submit}){
   if(path==='list'){
@@ -61,7 +62,7 @@ export async function recordProspectProduct(env,jobId,productId,sourceId){
 function info(row){
   const status=state(row);
   if(status==='ready')return 'Independent sample prepared from Instagram. Product descriptions are AI observations; price, sizes, fabric and availability are unconfirmed.';
-  if(status==='failed')return 'This sample could not finish preparing. No automatic analysis retry was made.';
+  if(status==='failed')return 'Product grouping could not finish. Any captured Instagram posts below are saved in the database and remain available as original source content.';
   if(status==='cancelled')return 'Preparation of this sample was cancelled.';
   return 'This sample catalogue is being prepared from up to 30 accessible Instagram posts. Check back after preparation finishes.';
 }
@@ -82,7 +83,7 @@ async function sample(env,token){
   return row;
 }
 async function members(env,row){
-  if(row.job_status!=='completed')return {products:[],assets:new Map()};
+  if(row.job_status!=='completed')return capturedProspectRows(env,row);
   const records=await all(env,'SELECT m.product_id,m.snapshot_json FROM outreach_prospect_products m JOIN catalog_sources c ON c.id=m.source_id AND c.product_id=m.product_id AND c.shop_id=? WHERE m.prospect_id=? ORDER BY m.product_id LIMIT 121',row.shop_id,row.id);
   if(records.length>120)fail(503,'This sample exceeds its supported product limit.');
   const products=records.map(record=>{try{const value=JSON.parse(record.snapshot_json);if(value?.id===record.product_id)return value;}catch{}fail(503,'This sample snapshot is unavailable.');});

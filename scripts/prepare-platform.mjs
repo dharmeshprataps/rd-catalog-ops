@@ -46,6 +46,7 @@ const shell = async (routePath, relativeHtml, prospect = false) => {
 };
 await shell('', 'index.html');
 await shell('seller', 'seller/index.html');
+await shell('seller/[slug]', 'seller/index.html');
 await shell('s/[slug]', 'index.html');
 await shell('preview/[token]', 'index.html', true);
 await rm(path.join(publicRoot, 'index.html'));

@@ -997,17 +997,20 @@ async function init() {
       $('#store-contact').replaceChildren(contactContent());
       $('#store-contact').hidden = false;
     } else if (isPreview) {
+      const sourceOnly = products.length > 0 && products.every(product => product.design?.category === 'Instagram source');
       document.body.classList.add('prospect-preview');
       document.querySelectorAll('.brand').forEach(brand => { brand.href = location.pathname; });
       const profileName = handle ? `@${handle.replace(/^@/, '')}` : sellerName || 'this collection';
       $('#hero-eyebrow').textContent = 'A PREPARED CATALOGUE DEMONSTRATION';
       $('#hero-title').replaceChildren(document.createTextNode(profileName), node('br'), node('em', '', products.length ? 'The collection preview.' : 'Your preview is not ready yet.'));
+      if (sourceOnly) $('#hero-title').replaceChildren(document.createTextNode(profileName), node('br'), node('em', '', 'Saved Instagram content.'));
       $('#hero-description').textContent = text(seller.description) || 'A read-only demonstration prepared from accessible Instagram posts. Product details have not been confirmed by the seller.';
       $('#hero-image-label').textContent = 'ORIGINAL SOURCE IMAGERY';
       $('#hero-product-count + span').textContent = 'Source photos and Reel references';
       $('.hero-link').textContent = 'Explore the collection';
       $('#preview-note-heading').textContent = 'An independent catalogue demonstration';
       $('#catalogue-notice').textContent = 'Prepared from accessible Instagram content for a product demonstration. This is not an official seller storefront or an endorsement. Price, sizes, fabric, work and availability remain unconfirmed.';
+      if (sourceOnly) $('#catalogue-notice').textContent = 'These are original posts saved in the database. They have not finished being grouped into products. A post can contain multiple outfits; open its original Instagram link for context.';
       $('#preview-extra').textContent = 'The initial collection uses up to 30 accessible posts in profile order, including pinned posts. It is not ranked by engagement. Contacts and try-on are not connected to this demonstration.';
       $('#footer-description').textContent = `A prepared catalogue preview for ${profileName}`;
       $('#footer-label').textContent = 'Independent demonstration by rd.ai studio';
@@ -1025,7 +1028,8 @@ async function init() {
     } else {
       $('#catalogue-notice').textContent = 'This is a read-only sample, not a seller-confirmed catalogue. Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.';
     }
-    if (!isPreview || products.length) $('#hero-product-count').textContent = `${products.length} ${products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
+    const sourceOnly = isPreview && products.length > 0 && products.every(product => product.design?.category === 'Instagram source');
+    if (!isPreview || products.length) $('#hero-product-count').textContent = `${products.length} ${sourceOnly ? 'source posts' : products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
     const heroProduct = products.find(product => photosFor(product).length);
     if (heroProduct) {
       const hero = $('#hero-image');

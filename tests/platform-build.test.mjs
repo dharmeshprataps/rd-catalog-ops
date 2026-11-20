@@ -20,6 +20,7 @@ test('a fixed server-first application prepares without any Instagram batch or s
  const f=await fixture(t);const result=JSON.parse((await f.prepare()).stdout);assert.equal(result.fixedStorefront,true);assert.equal(result.sampleProducts,0);
  assert.match(await readFile(path.join(f.hosted,'server/demo-catalogue.mjs'),'utf8'),/demoCatalogue = null/);
  assert.match(await readFile(path.join(f.hosted,'app/s/[slug]/route.ts'),'utf8'),/Fixed storefront/);
+ assert.equal(await readFile(path.join(f.hosted,'app/seller/[slug]/route.ts'),'utf8'),await readFile(path.join(f.hosted,'app/seller/route.ts'),'utf8'));
  assert.match(await readFile(path.join(f.hosted,'app/preview/[token]/route.ts'),'utf8'),/Fixed storefront/);
  assert.doesNotMatch(await readFile(path.join(f.hosted,'app/preview/[token]/route.ts'),'utf8'),/seller-signin/);
  assert.match(await readFile(path.join(f.hosted,'app/route.ts'),'utf8'),/seller-signin/);
@@ -30,7 +31,7 @@ test('a fixed server-first application prepares without any Instagram batch or s
 });
 test('changing optional demo records never generates or changes the storefront structure',async t=>{
  const f=await fixture(t);await f.prepare();
- const files=['app/route.ts','app/s/[slug]/route.ts','app/preview/[token]/route.ts','app/seller/route.ts','public/app.js','public/styles.css','public/contract.js','public/metrics.js','public/seller/insights.js','public/seller/insights.css'];
+ const files=['app/route.ts','app/s/[slug]/route.ts','app/preview/[token]/route.ts','app/seller/route.ts','app/seller/[slug]/route.ts','public/app.js','public/styles.css','public/contract.js','public/metrics.js','public/seller/insights.js','public/seller/insights.css'];
  const snapshot=()=>Promise.all(files.map(file=>readFile(path.join(f.hosted,file),'utf8')));const before=await snapshot();
  const sample=path.join(f.root,'workspace/sites/approved-sample-assets/dist');await mkdir(sample,{recursive:true});
  await writeFile(path.join(sample,'.preview-build.json'),JSON.stringify({batchId:'prateekandchander-pipeline-proof-2026-11-14'}));

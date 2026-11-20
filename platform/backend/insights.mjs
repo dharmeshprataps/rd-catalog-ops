@@ -1,7 +1,8 @@
 /** Small first-party aggregates. No customer identity, raw session IDs or URLs are retained. */
 import { CatalogError, fail, strictObject } from './catalog-commands.mjs';
 import { createD1Repository } from './repository.mjs';
-import { resolveSellerBootstrap } from './seller-bootstrap.mjs';
+import { resolveSellerIdentity } from './seller-auth.mjs';
+import { resolveAccessibleShop, canAccessShop } from './shop-access.mjs';
 import { storedProductGallery } from './product-gallery.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -48,7 +49,7 @@ async function ingest(request,env,now){
   if(request.headers.get('origin')!==new URL(request.url).origin||request.headers.get('sec-fetch-site')==='cross-site')fail(403,'Metrics must come from this shop website.');
   const data=validateEvents(await body(request)),repository=createD1Repository(env.DB),shop=await repository.getShopBySlug(data.shopSlug);
   if(!shop)fail(404,'Shop not found.');
-  if(request.headers.get('oai-authenticated-user-id')===shop.owner_user_id||/bot|crawler|spider|headlesschrome|lighthouse/i.test(request.headers.get('user-agent')||''))return json({accepted:0,ignored:data.events.length},202);
+  if(/bot|crawler|spider|headlesschrome|lighthouse/i.test(request.headers.get('user-agent')||'')||await canAccessShop(request,env,repository,shop.id,{now:()=>now}))return json({accepted:0,ignored:data.events.length},202);
   const products=new Map((await repository.listProducts(shop.id,true)).map(p=>[p.id,p]));
   for(const event of data.events)if(event.productId){const product=products.get(event.productId);if(!product||product.shop_id!==shop.id||product.status!=='published')fail(400,'Use a published product from this shop.');if(event.kind==='reel-play'&&event.mediaIndex>=storedProductGallery(product).reels.length)fail(400,'Video is not part of this product.');}
   const db=env.DB,day=new Date(now).toISOString().slice(0,10),sessionHash=await digest(`${shop.id}:${day}:${data.sessionId.toLowerCase()}`);
@@ -61,10 +62,10 @@ async function ingest(request,env,now){
 }
 async function report(request,env,now){
   if(request.method!=='GET')fail(405,'Use GET for seller insights.');
-  const userId=request.headers.get('oai-authenticated-user-id');if(!userId||userId.length>256||/[\u0000-\u001f\u007f]/.test(userId))fail(401,'Sign in to view your shop insights.');
+  const user=await resolveSellerIdentity(request,env,{now:()=>now});if(!user)fail(401,'Sign in to view your shop insights.');
   const url=new URL(request.url);if([...url.searchParams.keys()].some(key=>key!=='days')||url.searchParams.getAll('days').length>1)fail(400,'Choose a 7 or 30 day report.');
   const days=Number(url.searchParams.get('days')??7);if(![7,30].includes(days))fail(400,'Choose a 7 or 30 day report.');
-  const repository=createD1Repository(env.DB),shop=await resolveSellerBootstrap(request,env,repository);if(!shop)fail(404,'Create your shop first.');
+  const repository=createD1Repository(env.DB),shop=await resolveAccessibleShop(request,env,repository,{user,now:()=>now});if(!shop)fail(404,'Create your shop first.');
   const db=env.DB,start=Date.UTC(new Date(now).getUTCFullYear(),new Date(now).getUTCMonth(),new Date(now).getUTCDate())-(days-1)*DAY,day=new Date(start).toISOString().slice(0,10);
   await cleanup(db,shop.id,now);
   const summary=await first(db,"SELECT COUNT(DISTINCT s.session_hash) AS visits,COUNT(DISTINCT CASE WHEN e.kind='product-open' THEN s.session_hash END) AS productViewSessions,COUNT(DISTINCT CASE WHEN e.kind='whatsapp-tap' THEN s.session_hash END) AS whatsappSessions,SUM(CASE WHEN e.kind='product-open' THEN 1 ELSE 0 END) AS productOpens,SUM(CASE WHEN e.kind='whatsapp-tap' THEN 1 ELSE 0 END) AS whatsappTaps FROM metric_sessions s LEFT JOIN metric_events e ON e.session_hash=s.session_hash WHERE s.shop_id=? AND s.day>=?",shop.id,day);

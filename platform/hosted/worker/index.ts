@@ -2,6 +2,7 @@ import handler from "vinext/server/fetch-handler";
 import { runWithConnectorBinding } from "../lib/connector-context";
 import type { ConnectorBinding } from "../lib/connector-contract.mjs";
 import { handlePlatformRequest } from '../server/service.mjs';
+import { handleSellerAuthRequest } from '../server/seller-auth.mjs';
 import { handleTryonRequest } from '../server/tryon-queue.mjs';
 import { handleInstagramImportRequest } from '../server/instagram-jobs.mjs';
 import { handleStorefrontRequest } from '../server/storefront-bff.mjs';
@@ -36,6 +37,7 @@ const worker = {
       // feed video multipart bodies through React's progressive-action parser.
       if (path.startsWith('/api/storefront/v1/previews/')) return handleProspectPreview(request, env);
       if (path.startsWith('/api/storefront/')) return handleStorefrontRequest(request, env, { demoCatalogue });
+      if (path === '/api/platform/auth' || path.startsWith('/api/platform/auth/')) return handleSellerAuthRequest(request, env);
       if (path === '/api/platform/metrics/events' || path === '/api/platform/insights') return handleInsightsRequest(request, env);
       if (path.startsWith('/api/platform/instagram-imports')) return handleInstagramImportRequest(request, env);
       if (path.startsWith('/api/platform/tryon')) return handleTryonRequest(request, env);
