@@ -6,7 +6,7 @@ import { createD1Repository } from './repository.mjs';
 import { submitCatalogIntake, validateIntakeInput } from './intake.mjs';
 import { validateMediaBytes } from './service.mjs';
 import { provisionSeller } from './seller-bootstrap.mjs';
-import { resolveSellerIdentity, createSellerInvite } from './seller-auth.mjs';
+import { resolveSellerIdentity, createSellerInvite, assignSellerInvite, revokeSellerMembership } from './seller-auth.mjs';
 import { resolveAccessibleShop } from './shop-access.mjs';
 import { handleOutreachCommand, recordProspectProduct } from './outreach-prospects.mjs';
 import { handleCapturedSourceUpload } from './instagram-captures.mjs';
@@ -187,6 +187,8 @@ async function assetUpload(request,env,id,now){
 async function worker(request,env,path,now,options){
   await bridgeAuth(request,env);if(request.method!=='POST')fail(405,'Use POST for worker commands.');
   if(path==='seller-invite')return json(await createSellerInvite({env,data:await body(request),now:()=>now}));
+  if(path==='seller-invite/assign')return json(await assignSellerInvite({env,data:await body(request),now:()=>now}));
+  if(path==='seller-invite/revoke')return json(await revokeSellerMembership({env,data:await body(request),now:()=>now}));
   if(path.startsWith('prospects/')){await expire(env,now);return handleOutreachCommand({env,path:path.slice(10),data:await body(request),now,parseProfile:instagramProfile,submit:async(shop,input)=>submit(request,env,shop,shop.owner_user_id,now,input,{allowOffline:true})});}
   if(path==='provision'){
     const data=await body(request);strictObject(data,['ownerEmail','name','slug','instagramHandle']);

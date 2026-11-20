@@ -7,12 +7,15 @@ const SHOP_SLUG = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
 const sellerRoute = location.pathname.match(/^\/seller(?:\/([a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])))?\/?$/);
 let selectedShopSlug = sellerRoute?.[1] || '';
 let inviteToken = '';
+let invitationPrepared = false;
+let pendingInvitation = false;
 if (location.hash) {
   const fragment = new URLSearchParams(location.hash.slice(1));
   const token = fragment.get('invite');
   if (token && /^[a-f0-9]{64}$/.test(token)) inviteToken = token;
-  // Invitation secrets belong only in memory, never history or local storage.
-  history.replaceState(null, '', location.pathname + location.search);
+  // Keep a valid invitation until the server has saved its HttpOnly cookie.
+  // Removing it sooner would lose access if the page is refreshed during setup.
+  if (!inviteToken) history.replaceState(null, '', location.pathname + location.search);
 }
 let authMode = 'login';
 let authBusy = false;
@@ -153,6 +156,12 @@ function navigate(view, { force = false } = {}) {
   window.scrollTo({ top: 0, behavior: 'instant' });
   $('#main').focus({ preventScroll: true });
 }
+function showSignIn(message = '') {
+  show('#loading-screen', false);
+  show('#signin-screen');
+  show('#auth-invite-note', pendingInvitation || Boolean(inviteToken));
+  formError('#auth-error', message);
+}
 async function start() {
   const version = ++workspaceVersion;
   closeSellerInsights();
@@ -168,16 +177,41 @@ async function start() {
   clearSavedSources();
   try {
     if (!sellerRoute) throw new Error('This seller workspace link is invalid.');
-    // A new private access link is redeemed through the email/password form,
-    // even if this browser already has another account or shop selected.
-    if (inviteToken) { show('#loading-screen', false); show('#signin-screen'); show('#auth-invite-note'); return; }
+    if (inviteToken && !invitationPrepared) {
+      await api('/auth/invitation', { method: 'POST', body: JSON.stringify({ inviteToken }) });
+      if (version !== workspaceVersion) return;
+      invitationPrepared = true;
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+    const auth = await api('/auth/status');
+    if (version !== workspaceVersion) return;
+    pendingInvitation = Boolean(auth.pendingInvitation);
+    if (pendingInvitation && auth.user?.method === 'password') {
+      try {
+        const accepted = await api('/auth/invitation/accept', { method: 'POST', body: '{}' });
+        if (version !== workspaceVersion) return;
+        if (accepted.selectedShopSlug && SHOP_SLUG.test(accepted.selectedShopSlug)) selectWorkspacePath(accepted.selectedShopSlug);
+        inviteToken = ''; invitationPrepared = false; pendingInvitation = false;
+      } catch (error) {
+        if (version !== workspaceVersion) return;
+        if (![401, 403].includes(error.status)) throw error;
+        // Another account may already be signed in. Its session cannot claim
+        // this shop; signing in with the invited account can still redeem it.
+        showSignIn(error.message);
+        return;
+      }
+    }
+    // Legacy Sites sign-in is a separate account identity. An invitation to a
+    // simple seller account must be redeemed through its email/password login.
+    if (pendingInvitation) { showSignIn(); return; }
+    if (!auth.user) { showSignIn(); return; }
     const data = await api('/session');
     if (version !== workspaceVersion) return;
     state.user = data.user || null;
     state.shop = data.shop || null;
     state.shops = Array.isArray(data.shops) ? data.shops.filter(shop => shop && SHOP_SLUG.test(shop.slug || '')) : state.shop ? [state.shop] : [];
     show('#loading-screen', false);
-    if (!state.user) { show('#signin-screen'); show('#auth-invite-note', Boolean(inviteToken)); return; }
+    if (!state.user) { showSignIn(); return; }
     setText('#account-name', state.user.displayName || 'Your account');
     show('#account-controls');
     if (selectedShopSlug && (!state.shop || state.shop.slug !== selectedShopSlug)) throw new Error('This shop is not available to your account. Use the account invited to this shop.');
@@ -229,7 +263,7 @@ $('#auth-form').addEventListener('submit', async event => {
     const result = await api(`/auth/${authMode}`, { method: 'POST', body: JSON.stringify(body) });
     $('#auth-password').value = '';
     if (result.selectedShopSlug && SHOP_SLUG.test(result.selectedShopSlug)) selectWorkspacePath(result.selectedShopSlug);
-    inviteToken = '';
+    inviteToken = ''; invitationPrepared = false; pendingInvitation = false;
     await start();
   } catch (error) { formError('#auth-error', error.message); }
   finally { authBusy = false; $('#auth-submit').disabled = false; $('#auth-mode-toggle').disabled = false; }
@@ -239,6 +273,7 @@ async function signOut() {
   $('#signout-button').disabled = true; $('#switch-account').disabled = true;
   try {
     await api('/auth/logout', { method: 'POST', body: '{}' });
+    inviteToken = ''; invitationPrepared = false; pendingInvitation = false;
     $('#auth-password').value = '';
     profileImportSignedOut();
     notice('Signed out.');
@@ -510,7 +545,7 @@ function profileImportSignedOut() {
   if ($('#gallery-image-dialog').open) $('#gallery-image-dialog').close();
   profileImport.job = null; profileImport.capability = null; profileImport.pending = null;
   ['#workspace', '#bottom-nav', '#account-controls', '#onboarding-screen', '#error-screen', '#loading-screen'].forEach(selector => show(selector, false));
-  show('#signin-screen'); show('#auth-invite-note', Boolean(inviteToken));
+  show('#signin-screen'); show('#auth-invite-note', pendingInvitation || Boolean(inviteToken));
   authMode = 'login'; updateAuthMode();
   notice('Sign in again to view your shop and import progress.');
 }

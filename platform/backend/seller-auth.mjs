@@ -3,8 +3,10 @@ import { CatalogError, fail, strictObject } from './catalog-commands.mjs';
 
 const SESSION_COOKIE='__Host-rdai_session';
 const MODE_COOKIE='__Host-rdai_auth_mode';
+const INVITE_COOKIE='__Host-rdai_invite';
 const SESSION_TTL=7*86400000;
 const INVITE_TTL=7*86400000;
+const PENDING_INVITE_TTL=30*60000;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const TOKEN=/^[a-f0-9]{64}$/;
 const ITERATIONS=100000;
@@ -53,6 +55,26 @@ function cookie(request,name){
 }
 const setCookie=(name,value,seconds)=>`${name}=${value}; Path=/; Max-Age=${seconds}; HttpOnly; Secure; SameSite=Lax`;
 const modeCookie=()=>setCookie(MODE_COOKIE,'local',365*86400);
+const clearInviteCookie=()=>setCookie(INVITE_COOKIE,'',0);
+async function invitationKey(env){
+  if(typeof env.TRYON_BRIDGE_SECRET!=='string'||!/^[A-Za-z0-9_-]{48,256}$/.test(env.TRYON_BRIDGE_SECRET))fail(503,'Private shop access is not configured.');
+  return crypto.subtle.importKey('raw',encoder.encode(env.TRYON_BRIDGE_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+}
+async function pendingInviteCookie(env,token,expires,now){
+  const value=`${token}.${expires}`,signature=hex(await crypto.subtle.sign('HMAC',await invitationKey(env),encoder.encode(`pending-invite:v1:${value}`)));
+  return setCookie(INVITE_COOKIE,`${value}.${signature}`,Math.max(1,Math.ceil((expires-now)/1000)));
+}
+async function cookieInvitationToken(request,env,now){
+  const value=cookie(request,INVITE_COOKIE).value;
+  const match=/^([a-f0-9]{64})\.(\d{13})\.([a-f0-9]{64})$/.exec(value||'');
+  if(!match||Number(match[2])<=now||Number(match[2])>now+PENDING_INVITE_TTL)return undefined;
+  const signature=new Uint8Array(match[3].match(/../g).map(value=>Number.parseInt(value,16)));
+  const valid=await crypto.subtle.verify('HMAC',await invitationKey(env),signature,encoder.encode(`pending-invite:v1:${match[1]}.${match[2]}`));
+  return valid?match[1]:undefined;
+}
+async function requestedInvitation(request,env,data,now){
+  return data.inviteToken!==undefined?data.inviteToken:cookieInvitationToken(request,env,now);
+}
 function sitesIdentity(request){
   const id=request.headers.get('oai-authenticated-user-id');
   if(!id||id.length>256||id.startsWith('password:')||/[\u0000-\u001f\u007f]/.test(id))return null;
@@ -124,6 +146,16 @@ async function inviteRow(env,token){
   if(!TOKEN.test(token||''))fail(400,'Use a valid shop access link.');
   return first(env,'SELECT i.*,s.slug FROM seller_invites i JOIN shops s ON s.id=i.shop_id WHERE i.token_hash=?',await digest(token));
 }
+async function availableInvitation(env,row,user,now){
+  if(!row||row.revoked_at!==null&&row.revoked_at!==undefined||row.expires_at<=now)return false;
+  if(!row.consumed_by)return true;
+  if(!user||row.consumed_by!==user.id||row.email!==user.email)return false;
+  return Boolean(await first(env,'SELECT shop_id FROM shop_memberships WHERE shop_id=? AND user_id=?',row.shop_id,user.id));
+}
+async function pendingInvitation(request,env,user,now){
+  const token=await cookieInvitationToken(request,env,now);
+  return token?availableInvitation(env,await inviteRow(env,token),user,now):false;
+}
 /** The invitation is the authorization proof; matching an unverified email is not. */
 export async function consumeSellerInvite({env,user,token,now}={}){
   configured(env);const time=instant(now),row=await inviteRow(env,token);
@@ -137,8 +169,7 @@ export async function consumeSellerInvite({env,user,token,now}={}){
   return {shopId:row.shop_id,shopSlug:row.slug};
 }
 async function inviteToken(env,row){
-  if(typeof env.TRYON_BRIDGE_SECRET!=='string'||!/^[A-Za-z0-9_-]{48,256}$/.test(env.TRYON_BRIDGE_SECRET))fail(503,'Private shop access is not configured.');
-  const key=await crypto.subtle.importKey('raw',encoder.encode(env.TRYON_BRIDGE_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const key=await invitationKey(env);
   return hex(await crypto.subtle.sign('HMAC',key,encoder.encode(`seller-invite:v1:${row.id}:${row.request_id}:${row.input_hash}`)));
 }
 /** Only the authenticated operator bridge may call this helper. It sends no email. */
@@ -165,14 +196,37 @@ export async function createSellerInvite({env={},data,now}={}){
   return {invite:{id:row.id,email,shopSlug:shop.slug,expiresAt:new Date(row.expires_at).toISOString()},inviteToken:token,sellerPath:`/seller/${shop.slug}#invite=${token}`};
 }
 
+/** Explicit operator repair uses both a private invitation and an exact stored account ID. */
+export async function assignSellerInvite({env={},data,now}={}){
+  configured(env);strictObject(data,['inviteToken','userId']);
+  if(typeof data.userId!=='string'||!data.userId.startsWith('password:')||!UUID.test(data.userId.slice(9)))fail(400,'Use an existing seller account ID.');
+  const account=await first(env,'SELECT id,email,display_name FROM seller_accounts WHERE id=?',data.userId);
+  if(!account)fail(404,'Seller account not found.');
+  const granted=await consumeSellerInvite({env,user:userView(account),token:data.inviteToken,now});
+  return {assigned:true,...granted,userId:account.id};
+}
+/** Cleanup removes only this exact member and its already-consumed shop invitations. */
+export async function revokeSellerMembership({env={},data,now}={}){
+  configured(env);strictObject(data,['shopSlug','userId']);
+  if(typeof data.shopSlug!=='string'||!/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/.test(data.shopSlug))fail(400,'Use a valid shop address.');
+  if(typeof data.userId!=='string'||!data.userId.startsWith('password:')||!UUID.test(data.userId.slice(9)))fail(400,'Use an existing seller account ID.');
+  const account=await first(env,'SELECT id FROM seller_accounts WHERE id=?',data.userId),shop=await first(env,'SELECT id FROM shops WHERE slug=?',data.shopSlug);
+  if(!account||!shop)fail(404,'Seller account or shop not found.');
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM shop_memberships WHERE shop_id=? AND user_id=?').bind(shop.id,account.id),
+    env.DB.prepare('UPDATE seller_invites SET revoked_at=? WHERE shop_id=? AND consumed_by=? AND revoked_at IS NULL').bind(instant(now),shop.id,account.id),
+  ]);
+  return {revoked:true};
+}
+
 async function signup(request,env,data,now){
   strictObject(data,['email','password','inviteToken']);
   const email=emailAddress(data.email),password=passwordInput(data.password);
   await cleanup(env,now);await limitAttempts(request,env,email,'signup',now);
   if(await first(env,'SELECT id FROM seller_accounts WHERE email=?',email))fail(409,'An account may already exist. Try signing in.');
   const user={id:`password:${crypto.randomUUID()}`,email,displayName:email.split('@')[0].slice(0,80),method:'password'};
-  let row;
-  if(data.inviteToken!==undefined){row=await inviteRow(env,data.inviteToken);validInvite(row,user,now);}
+  let row;const token=await requestedInvitation(request,env,data,now);
+  if(token!==undefined){row=await inviteRow(env,token);validInvite(row,user,now);}
   const hash=await passwordHash(password),statements=[];
   const base='INSERT INTO seller_accounts(id,email,display_name,password_hash,created_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM seller_accounts)<10000';
   statements.push(row?env.DB.prepare(`${base} AND EXISTS(SELECT 1 FROM seller_invites WHERE id=? AND email=? AND consumed_by IS NULL AND revoked_at IS NULL AND expires_at>?)`).bind(user.id,email,user.displayName,hash,now,row.id,email,now):env.DB.prepare(base).bind(user.id,email,user.displayName,hash,now));
@@ -182,29 +236,47 @@ async function signup(request,env,data,now){
   if(!saved)fail(row?409:429,row?'This shop access link could not be applied.':'Seller registration is temporarily full.');
   let selectedShopSlug;
   if(row){const consumed=await first(env,'SELECT consumed_by FROM seller_invites WHERE id=?',row.id);if(consumed?.consumed_by!==user.id)fail(409,'This shop access link could not be applied.');selectedShopSlug=row.slug;}
-  return json({user:userView(saved),...(selectedShopSlug?{selectedShopSlug}:{})},201,await startSession(request,env,saved,now));
+  const cookies=await startSession(request,env,saved,now);if(row)cookies.push(clearInviteCookie());
+  return json({user:userView(saved),...(selectedShopSlug?{selectedShopSlug}:{})},201,cookies);
 }
 async function login(request,env,data,now){
   strictObject(data,['email','password','inviteToken']);const email=emailAddress(data.email),password=passwordInput(data.password);
   await cleanup(env,now);await limitAttempts(request,env,email,'login',now);
   const account=await first(env,'SELECT * FROM seller_accounts WHERE email=?',email);
   if(!await verifyPassword(password,account?.password_hash))fail(401,'Email or password is incorrect.');
-  const user=userView(account);let selectedShopSlug;
-  if(data.inviteToken!==undefined)({shopSlug:selectedShopSlug}=await consumeSellerInvite({env,user,token:data.inviteToken,now}));
-  return json({user,...(selectedShopSlug?{selectedShopSlug}:{})},200,await startSession(request,env,user,now));
+  const user=userView(account);let selectedShopSlug;const token=await requestedInvitation(request,env,data,now);
+  if(token!==undefined)({shopSlug:selectedShopSlug}=await consumeSellerInvite({env,user,token,now}));
+  const cookies=await startSession(request,env,user,now);if(token!==undefined)cookies.push(clearInviteCookie());
+  return json({user,...(selectedShopSlug?{selectedShopSlug}:{})},200,cookies);
 }
 export async function handleSellerAuthRequest(request,env={},options={}){
   try{
     const path=new URL(request.url).pathname.replace(/^\/api\/platform\/auth\/?/,'').replace(/\/$/,'');
-    if(path==='status'&&request.method==='GET')return json({user:await resolveSellerIdentity(request,env,options)});
+    if(path==='status'&&request.method==='GET'){
+      const user=await resolveSellerIdentity(request,env,options);
+      return json({user,pendingInvitation:await pendingInvitation(request,env,user,instant(options.now))});
+    }
     if(request.method!=='POST')return json({error:'Use POST for seller sign-in actions.'},405);
     requestOrigin(request);configured(env);const data=await body(request),now=instant(options.now);
     if(path==='signup')return await signup(request,env,data,now);
     if(path==='login')return await login(request,env,data,now);
+    if(path==='invitation'){
+      strictObject(data,['inviteToken']);const row=await inviteRow(env,data.inviteToken),user=await resolveSellerIdentity(request,env,options);
+      if(!await availableInvitation(env,row,user,now))fail(403,'This shop access link is invalid or has expired.');
+      return json({pendingInvitation:true},200,[await pendingInviteCookie(env,data.inviteToken,Math.min(now+PENDING_INVITE_TTL,row.expires_at),now)]);
+    }
+    if(path==='invitation/accept'){
+      strictObject(data,['inviteToken']);const user=await resolveSellerIdentity(request,env,options);
+      if(!user)fail(401,'Sign in to accept this shop invitation.');
+      const token=await requestedInvitation(request,env,data,now);
+      if(token===undefined)fail(400,'Open your private shop access link again.');
+      const granted=await consumeSellerInvite({env,user,token,now});
+      return json({selectedShopSlug:granted.shopSlug},200,[clearInviteCookie()]);
+    }
     if(path==='logout'){
       strictObject(data,[]);const session=cookie(request,SESSION_COOKIE);
       if(TOKEN.test(session.value||''))await env.DB.prepare('DELETE FROM seller_sessions WHERE token_hash=?').bind(await digest(session.value)).run();
-      return json({user:null},200,[setCookie(SESSION_COOKIE,'',0),modeCookie()]);
+      return json({user:null},200,[setCookie(SESSION_COOKIE,'',0),modeCookie(),clearInviteCookie()]);
     }
     fail(404,'Seller sign-in action not found.');
   }catch(error){return json({error:error instanceof CatalogError?error.message:'Seller sign-in is temporarily unavailable. Please try again.'},error instanceof CatalogError?error.status:503);}
