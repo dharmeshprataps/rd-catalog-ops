@@ -6,13 +6,15 @@ const API = '/api/platform';
 const SHOP_SLUG = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
 const sellerRoute = location.pathname.match(/^\/seller(?:\/([a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])))?\/?$/);
 let selectedShopSlug = sellerRoute?.[1] || '';
-let inviteToken = '';
+function invitationFromFragment() {
+  const token = new URLSearchParams(location.hash.slice(1)).get('invite');
+  return token && /^[a-f0-9]{64}$/.test(token) ? token : '';
+}
+let inviteToken = invitationFromFragment();
 let invitationPrepared = false;
 let pendingInvitation = false;
+let queuedInviteToken = '';
 if (location.hash) {
-  const fragment = new URLSearchParams(location.hash.slice(1));
-  const token = fragment.get('invite');
-  if (token && /^[a-f0-9]{64}$/.test(token)) inviteToken = token;
   // Keep a valid invitation until the server has saved its HttpOnly cookie.
   // Removing it sooner would lose access if the page is refreshed during setup.
   if (!inviteToken) history.replaceState(null, '', location.pathname + location.search);
@@ -162,6 +164,16 @@ function showSignIn(message = '') {
   show('#auth-invite-note', pendingInvitation || Boolean(inviteToken));
   formError('#auth-error', message);
 }
+function openInvitation(token) {
+  if (!token) return;
+  // Finish an in-flight password submission before changing its invitation.
+  if (authBusy) { queuedInviteToken = token; return; }
+  if (!canLeave()) return;
+  inviteToken = token; invitationPrepared = false; pendingInvitation = false;
+  $('#auth-password').value = '';
+  authMode = 'login'; updateAuthMode();
+  start();
+}
 async function start() {
   const version = ++workspaceVersion;
   closeSellerInsights();
@@ -266,7 +278,10 @@ $('#auth-form').addEventListener('submit', async event => {
     inviteToken = ''; invitationPrepared = false; pendingInvitation = false;
     await start();
   } catch (error) { formError('#auth-error', error.message); }
-  finally { authBusy = false; $('#auth-submit').disabled = false; $('#auth-mode-toggle').disabled = false; }
+  finally {
+    authBusy = false; $('#auth-submit').disabled = false; $('#auth-mode-toggle').disabled = false;
+    if (queuedInviteToken) { const token = queuedInviteToken; queuedInviteToken = ''; openInvitation(token); }
+  }
 });
 async function signOut() {
   if (!canLeave()) return;
@@ -1203,6 +1218,7 @@ $('#editor-back').addEventListener('click', () => navigate('collection'));
 $('#configure-whatsapp').addEventListener('click', () => navigate('shop'));
 $('#retry-session').addEventListener('click', start);
 document.addEventListener('seller-auth-expired', profileImportSignedOut);
+window.addEventListener('hashchange', () => openInvitation(invitationFromFragment()));
 window.addEventListener('beforeunload', (event) => {
   if (currentDirty() || state.uploads.size || state.uploadBatch || state.saving || state.importing) { event.preventDefault(); event.returnValue = ''; }
 });

@@ -205,16 +205,16 @@ export async function assignSellerInvite({env={},data,now}={}){
   const granted=await consumeSellerInvite({env,user:userView(account),token:data.inviteToken,now});
   return {assigned:true,...granted,userId:account.id};
 }
-/** Cleanup removes only this exact member and its already-consumed shop invitations. */
+/** Cleanup removes this exact member and any invitations that could restore its access. */
 export async function revokeSellerMembership({env={},data,now}={}){
   configured(env);strictObject(data,['shopSlug','userId']);
   if(typeof data.shopSlug!=='string'||!/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/.test(data.shopSlug))fail(400,'Use a valid shop address.');
   if(typeof data.userId!=='string'||!data.userId.startsWith('password:')||!UUID.test(data.userId.slice(9)))fail(400,'Use an existing seller account ID.');
-  const account=await first(env,'SELECT id FROM seller_accounts WHERE id=?',data.userId),shop=await first(env,'SELECT id FROM shops WHERE slug=?',data.shopSlug);
+  const account=await first(env,'SELECT id,email FROM seller_accounts WHERE id=?',data.userId),shop=await first(env,'SELECT id FROM shops WHERE slug=?',data.shopSlug);
   if(!account||!shop)fail(404,'Seller account or shop not found.');
   await env.DB.batch([
     env.DB.prepare('DELETE FROM shop_memberships WHERE shop_id=? AND user_id=?').bind(shop.id,account.id),
-    env.DB.prepare('UPDATE seller_invites SET revoked_at=? WHERE shop_id=? AND consumed_by=? AND revoked_at IS NULL').bind(instant(now),shop.id,account.id),
+    env.DB.prepare('UPDATE seller_invites SET revoked_at=? WHERE shop_id=? AND (consumed_by=? OR (consumed_by IS NULL AND email=?)) AND revoked_at IS NULL').bind(instant(now),shop.id,account.id,account.email),
   ]);
   return {revoked:true};
 }

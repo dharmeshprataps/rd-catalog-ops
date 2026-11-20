@@ -189,12 +189,14 @@ test('private operator revocation is scoped to one member and shop and never rew
   const stranger=await f.signup('other@example.com'),other=(await stranger.json()).user;
   const first=await f.invite(one.slug),second=await f.invite(two.slug),others=await f.invite(one.slug,other.email);
   for(const [invite,userId]of [[first,user.id],[second,user.id],[others,other.id]])assert.equal((await f.bridge('assign',{inviteToken:invite.inviteToken,userId})).status,200);
+  const pending=await f.invite(one.slug);
   const data={shopSlug:one.slug,userId:user.id};assert.equal((await f.bridge('revoke',data,false)).status,401);assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM shop_memberships').get().n,3);
   const revoked=await f.bridge('revoke',data);assert.equal(revoked.status,200);assert.deepEqual(await revoked.json(),{revoked:true});assert.equal((await f.bridge('revoke',data)).status,200);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM shop_memberships WHERE shop_id=? AND user_id=?').get(one.id,user.id).n,0);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM shop_memberships WHERE shop_id=? AND user_id=?').get(two.id,user.id).n,1);
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM shop_memberships WHERE shop_id=? AND user_id=?').get(one.id,other.id).n,1);
-  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM seller_invites WHERE revoked_at IS NOT NULL').get().n,1);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM seller_invites WHERE revoked_at IS NOT NULL').get().n,2);
+  assert.equal((await f.bridge('assign',{inviteToken:pending.inviteToken,userId:user.id})).status,403);
   assert.equal((await f.bridge('assign',{inviteToken:first.inviteToken,userId:user.id})).status,403);assert.equal((await f.bridge('assign',{inviteToken:second.inviteToken,userId:user.id})).status,200);
   assert.equal(f.db.prepare('SELECT owner_user_id FROM shops WHERE id=?').get(one.id).owner_user_id,one.owner);
 });
