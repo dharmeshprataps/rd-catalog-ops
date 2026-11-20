@@ -26,7 +26,7 @@ function validateClaim(job){
   const handle=profileHandle(job.profileUrl);return {...job,profileUrl:`https://www.instagram.com/${handle}/`};
 }
 function readiness(capability){const enabled=capability?.instagram?.available===true&&capability?.codex?.authenticated===true;return {enabled,maxPosts:100,instagramReady:capability?.instagram?.available===true,analysisReady:capability?.codex?.authenticated===true,message:enabled?'Instagram collection and garment analysis are ready.':'The local Instagram session or ChatGPT analysis login needs attention.'};}
-function failureCode(local){const text=String(local?.error||'');if(/login|sign.?in|challenge/i.test(text))return 'instagram-login-required';if(/private account|private profile/i.test(text))return 'private-profile';if(/rate.limit|usage.limit|quota/i.test(text))return 'rate-limited';return 'analysis-failed';}
+function failureCode(local){const text=String(local?.error||'');if(/rate.limit|usage.limit|quota/i.test(text))return 'rate-limited';if(/ChatGPT|Codex|visual analysis|structured analysis/i.test(text))return 'analysis-failed';if(/login|sign.?in|challenge/i.test(text))return 'instagram-login-required';if(/private account|private profile/i.test(text))return 'private-profile';return 'analysis-failed';}
 
 export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher=globalThis.fetch,pipeline:injectedPipeline,now=Date.now,wait=sleep,pollMs=5000,heartbeatMs=10000,uploadAttempts=3}={}){
   const config=validateBridgeSettings(settings??{});

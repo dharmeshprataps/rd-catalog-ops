@@ -146,6 +146,18 @@ test('interrupted account work fails safely on restart instead of resubmitting',
 test('only safe failure codes reach hosted API, never account logs or source captions',async t=>{
   const f=await fixture(t,{localStatus:'failed',pipelineOverrides:{async getJob(id){return {id,status:'failed',error:`Usage limit reached Bearer ${secret}`};}}});assert.equal((await f.bridge.runOnce()).status,'failed');const fail=f.calls.find(c=>c.endpoint.endsWith('/fail'));assert.equal(fail.body.error,'rate-limited');assert.equal(JSON.stringify(f.calls.map(c=>c.body)).includes('Usage limit'),false);
 });
+test('analysis login guidance is not misreported as an Instagram sign-in failure',async t=>{
+  for(const [message,expected]of [
+    ['ChatGPT visual analysis did not complete. Check your Codex login and available usage, then retry.','analysis-failed'],
+    ['Your ChatGPT/Codex usage limit was reached. Check login later.','rate-limited'],
+    ['Sign in to Instagram in the importer.','instagram-login-required'],
+  ]){
+    const f=await fixture(t,{localStatus:'failed',pipelineOverrides:{async getJob(id){return {id,status:'failed',error:message};}}});
+    assert.equal((await f.bridge.runOnce()).status,'failed');
+    assert.equal(f.calls.find(call=>call.endpoint.endsWith('/fail')).body.error,expected);
+    assert.equal(f.starts.length,1,'A failed analysis is not automatically repeated');
+  }
+});
 test('single worker lock prevents competing collectors using one local session',async t=>{
   const f=await fixture(t);const lock=path.join(f.root,'workspace','instagram-bridge','worker.lock');await mkdir(path.dirname(lock),{recursive:true});await writeFile(lock,JSON.stringify({pid:process.pid,token:randomUUID()}));await assert.rejects(f.bridge.runOnce());assert.equal(f.starts.length,0);assert.equal(f.calls.length,0);
 });
