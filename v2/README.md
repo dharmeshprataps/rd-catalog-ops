@@ -1,0 +1,111 @@
+# Catalogue v2
+
+The rebuilt application turns seller photos, videos and accessible Instagram posts into a database-backed catalogue. It includes a mobile-first seller workspace, a controlled website appearance editor and a shopper storefront. It runs beside the retained v1 application in this repository.
+
+## What is delivered
+
+- Email/password sign-up and sign-in, explicit shop memberships, multiple shops per account and private email-bound invitations. Passwords are salted hashes; sessions use separate v2 HttpOnly cookies.
+- Photo-only products and ordered photo/video galleries, a selected cover, original Reel links, confirmed selling details, draft/active/archived states and collections. Concurrent edits return conflicts instead of silently replacing newer work.
+- Photo and MP4 uploads to private storage, with byte validation, content hashes and provenance. Products, branding and collections can use only assets belonging to their shop.
+- Appearance settings saved in the backend: three layouts, four palettes, serif/sans typography, image fit and shape, grid density, logo/hero, headline, featured products and section visibility/order. Configuration cannot contain arbitrary code or CSS.
+- A private draft preview, explicit publication, immutable published history and restoration of an earlier publication. Preview and public pages use the same storefront renderer.
+- Basic seller insights for the last 30 days: visits, product opens, Reel plays and WhatsApp taps, plus catalogue/import health. A WhatsApp tap measures contact intent, not a sent message or sale.
+- An outbound Mac worker for accessible Instagram source collection and complete video validation. Saved sources survive interrupted collection and remain available for review.
+
+## Start locally
+
+Use Node.js 22.13 or newer; the local adapter and tests use built-in `node:sqlite`. Run these commands from the repository root:
+
+```sh
+npm run v2:dev
+```
+
+Open [the local seller workspace](http://localhost:4192/v2/seller). Create an account and a shop, upload a product photo and save a product. The local database, object storage and generated operator secret stay under ignored `workspace/v2/local/`. `V2_PORT` overrides port 4192.
+
+Use `localhost` consistently for browser sign-in. The development server binds to loopback and is not a phone-accessible deployment. It does not alter the existing v1 local database.
+
+```sh
+npm run v2:test
+```
+
+Tests use isolated local SQLite and storage fixtures. They cover authentication, membership, media validation, optimistic edits, publication isolation, job leases, source retries, migrations and worker interruption. They make no live Instagram or image-generation calls.
+
+## Seller workflow and publication
+
+1. Add photos/videos manually, or import an Instagram profile from **Imports**. The default is 30 accessible posts, with a limit of 100 in profile display order; this is not an engagement ranking.
+2. Imported posts appear as saved sources with original links, captions and available verified media. Select **Create product** to make an editable draft from a source. Repeating that action reuses its product and preserves seller corrections.
+3. Confirm the product title and any known price, sizes, fabric, embellishment and availability. Unknown commercial details stay empty; price on request is supported. Choose a ready photo cover and mark the product ready for the website.
+4. Set the shop's WhatsApp number with country code. Adjust appearance and inspect the private preview.
+5. Publish. At least one active product, a ready photo cover for every active product and a valid WhatsApp number are required. Selected branding must also be ready.
+
+Saving a draft or marking a product active does not change the public website. Publish creates a consistent snapshot of the shop, active products, collections and appearance; customers read only the current published snapshot. Later edits stay private until the next publication. Restoring a published version creates another publication and keeps the current draft saved. The shop address cannot change after its first publication.
+
+There is no studio approval step. Seller confirmation and publication are the normal workflow. The customer WhatsApp button opens the seller's chat with an enquiry prepared; it does not send a message automatically.
+
+## Media and imports
+
+Photos support JPEG, PNG and WebP up to 8 MiB each. MP4 uploads support up to 25 MiB each. A product can contain up to 24 photos and 12 videos, with up to 12 original Instagram references. Uploads are content-addressed per shop; retrying the same bytes reuses the asset.
+
+An uploaded MP4 first remains **processing**. Server-side container checks do not establish complete playback: the Mac worker must validate the complete video with FFprobe before it becomes ready. Pending or rejected video is omitted from publication; ready product photos can still be published. Newly ready video requires a fresh publication to appear publicly. Public media supports byte ranges for playback and is accessible only when referenced by the current publication; drafts require actual shop membership.
+
+Instagram intake accepts downloaded original photos or frames decoded from a verified original video, tied to the exact source post. Browser screenshots, sign-up overlays and unknown provenance are not accepted as product media. Source links remain available when usable media cannot be saved. Collection can finish with fewer posts than requested; login challenges and rate limits are reported without bypassing them. A later failure preserves already acknowledged sources and usable files. Resume is explicit, with completed cached work reused.
+
+Imports currently **save sources; they do not semantically analyse, identify or group products with AI**. The seller creates and edits products from the saved source content. Uploading or pasting a Reel link alone does not promise a playable local video.
+
+## Mac worker
+
+Install FFmpeg/FFprobe for video validation. Instagram collection also needs the existing dedicated InstagramMediaQueue browser runtime and a normal signed-in Instagram session on the Mac. Video-only processing does not need Instagram or ChatGPT access.
+
+With the local server running, use a separate terminal:
+
+```sh
+# Process only pending MP4 validation jobs; do not collect Instagram.
+npm run v2:worker -- --local --video-only
+
+# Claim at most one MP4 job and exit.
+npm run v2:worker -- --local --once --video-only
+
+# Process Instagram collection and MP4 validation jobs.
+npm run v2:worker -- --local
+```
+
+For the hosted backend, configure `V2_SITE_ORIGIN` as its HTTPS origin and `CATALOG_V2_WORKER_SECRET` as the same private secret held by the deployment. The worker reads environment variables and the ignored `.env.bridge` file; environment variables take precedence. It retains the legacy origin/secret fallback for existing operator configuration. Never put the secret in browser code, URLs, Git or screenshots.
+
+```sh
+# Use the configured hosted origin; connect outbound over HTTPS.
+npm run v2:worker
+
+# Hosted video validation only.
+npm run v2:worker -- --once --video-only
+```
+
+The foreground worker needs the Mac awake and online. Stop it with Ctrl-C. Its cache is private under ignored `workspace/v2/worker-cache/`; the backend owns job status and leases. An offline worker does not prevent browsing an already published catalogue. Instagram collection allows one leased collection and five actual starts per rolling day; queued work waits for capacity.
+
+## Hosted integration and existing owners
+
+| Surface | Route or storage |
+| --- | --- |
+| Seller sign-in / workspace | `/v2/seller`, `/v2/seller/SHOP-SLUG` |
+| Public shop | `/v2/s/SHOP-SLUG` |
+| Authenticated seller commands | `/api/v2/shops/...` |
+| Private draft representation | `/api/v2/shops/SHOP-ID/preview` |
+| Published representation | `/api/v2/storefront/SHOP-SLUG` |
+| Guarded media | `/api/v2/media/ASSET-ID` |
+| Private operator worker | `/api/v2/operator/...` |
+| Database and media namespaces | `v2_` tables; `v2/` object keys |
+
+Hosted v2 uses the existing D1 `DB` and private R2 `BUCKET` bindings, with separate tables, media keys, routes and session cookies. It can share a deployment with v1 without reading v1 catalogue state. The authoritative standalone SQL schema is [db/schema.sql](db/schema.sql); the hosted table declarations also live in [the shared Drizzle schema](../platform/hosted/db/schema.ts).
+
+```sh
+# Copy application source/web assets into the hosted project.
+npm run v2:prepare
+
+# Prepare both versions and build the hosted application.
+npm run build
+```
+
+Preparation copies application files only, never worker caches, private uploads or credentials. Database schema application and hosted secret configuration are deployment steps; preparation and build do not publish a shop. Use the existing Sites deployment workflow for hosting.
+
+An existing production owner moves to v2 through the explicit, operator-authenticated `/api/v2/operator/migrate-owner` command. It identifies the exact legacy password account and email, preserves its password hash, and atomically creates the new shop, ownership and default appearance; an optional profile URL queues source intake. A stable request ID makes identical retries idempotent, while conflicting owners or inputs are rejected. The owner then signs in to v2 using their existing email and password. Migration creates no browser session, guesses no ownership and copies no old screenshot media. Ordinary v2 authentication reads only v2 identities. See [migrations/from-v1.mjs](migrations/from-v1.mjs) and its regression tests for the operator contract.
+
+Model generation, virtual try-on, semantic AI product grouping, inventory management, checkout and payment collection are outside this v2 release. Earlier v1 generation and analysis commands remain historical tools, not parts of this workflow.

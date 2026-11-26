@@ -1,0 +1,224 @@
+import { api, shopApi } from './api.mjs';
+import { $, $$, escape, icon, setError, toast, buttonBusy, emptyState } from './dom.mjs';
+import { renderCollection } from './products.mjs';
+import { renderMedia, renderImports, renderSettings } from './workspace.mjs';
+import { renderWebsite } from './website.mjs';
+import { renderStorefront } from './storefront.mjs';
+const NAV = [['collection', 'Collection'], ['media', 'Media'], ['website', 'Website'], ['imports', 'Imports'], ['settings', 'Settings']];
+export async function startSeller(root) {
+    let session = null, shop = null, view = 'collection', dirty = false, cleanup = null, epoch = 0, authBusy = false, pendingToken = '', queuedToken = '', mode = 'login';
+    const routeSlug = () => location.pathname.match(/^\/v2\/seller\/([^/]+)\/?$/)?.[1] || '';
+    const fragmentToken = () => { const token = new URLSearchParams(location.hash.slice(1)).get('invite'); return /^[a-f0-9]{64}$/.test(token || '') ? token : ''; };
+    const context = { shop: null, products: [], assets: [], collections: [], navigate, refresh, refreshShop, setDirty(value) { dirty = value; const status = $('#draft-state'); if (status)
+            status.textContent = value ? 'Unsaved changes' : 'Saved to your workspace'; }, saveWebsite: null };
+    const closePrivateDialogs = () => { for (const dialog of document.querySelectorAll('dialog')) {
+        for (const video of dialog.querySelectorAll('video'))
+            video.pause();
+        dialog.close();
+        dialog.remove();
+    } };
+    const loading = () => { root.innerHTML = '<main id="main" class="initial-state"><span class="loader" aria-hidden="true"></span><p>Opening your workspace…</p></main>'; };
+    async function begin(preferredId) {
+        const run = ++epoch;
+        closePrivateDialogs();
+        cleanup?.();
+        cleanup = null;
+        context.saveWebsite = null;
+        dirty = false;
+        loading();
+        try {
+            const token = fragmentToken();
+            if (token) {
+                pendingToken = token;
+                await api('/auth/invitation', { method: 'POST', data: { token } });
+                if (run !== epoch)
+                    return;
+                history.replaceState(null, '', location.pathname + location.search);
+            }
+            let data = await api('/session');
+            if (run !== epoch)
+                return;
+            if (data.pendingInvitation && data.user) {
+                try {
+                    data = await api('/auth/invitation/accept', { method: 'POST', data: {} });
+                    pendingToken = '';
+                    preferredId = data.shop?.id;
+                }
+                catch (error) {
+                    if ([401, 403].includes(error.status)) {
+                        renderAuth(error.message);
+                        return;
+                    }
+                    throw error;
+                }
+            }
+            if (!data.user) {
+                renderAuth('', Boolean(data.pendingInvitation || pendingToken));
+                return;
+            }
+            session = data;
+            const slug = routeSlug();
+            shop = preferredId ? data.shops.find(s => s.id === preferredId) : slug ? data.shops.find(s => s.slug === slug) : data.shop || data.shops[0];
+            if (!shop) {
+                renderAccessError();
+                return;
+            }
+            context.shop = shop;
+            history.replaceState(null, '', '/v2/seller/' + encodeURIComponent(shop.slug));
+            await refreshData();
+            if (run !== epoch)
+                return;
+            renderShell();
+            await navigate(view, { force: true });
+        }
+        catch (error) {
+            if (run !== epoch)
+                return;
+            if (error.status === 401) {
+                renderAuth(error.message);
+                return;
+            }
+            root.innerHTML = `<main id="main" class="initial-state"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">YOUR WORKSPACE</p><h1>We couldn’t open your shop.</h1><p>${escape(error.message)}</p><button class="button primary" id="retry-workspace">Try again</button><a class="quiet-link" href="/v2/seller">Open seller workspace</a></main>`;
+            $('#retry-workspace', root).onclick = () => begin();
+        }
+    }
+    function renderAuth(message = '', invited = false) {
+        cleanup?.();
+        view = 'collection';
+        session = null;
+        shop = null;
+        context.shop = null;
+        root.innerHTML = `<main id="main" class="auth-layout"><section class="auth-copy"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">YOUR CONTENT. YOUR OWN CORNER.</p><h1>A collection<br>worth <em>discovering.</em></h1><p>Bring your photos, videos and Instagram together in a website that feels like you.</p><div class="auth-promises"><span>${icon('image')} Keep your original media</span><span>${icon('website')} Make the website your own</span><span>${icon('shop')} Connect directly with customers</span></div><div class="auth-art" aria-hidden="true"><span>the</span><strong>collection</strong><span>made yours</span></div></section><section class="auth-card-wrap"><div class="auth-card"><p class="eyebrow">WELCOME TO YOUR WORKSPACE</p><h2 id="auth-title">${mode === 'signup' ? 'Make yourself at home.' : 'Good to see you.'}</h2><p class="muted" id="auth-copy">${mode === 'signup' ? 'Create your account and your private shop in one step.' : 'Sign in to your saved shop and collection.'}</p>${invited ? '<p class="soft-note">You have a private invitation. Use the invited email to open the right shop.</p>' : ''}<form id="auth-form" method="post"><fieldset disabled><legend class="visually-hidden">Seller sign-in</legend><label class="field">Email<input name="email" type="email" required maxlength="254" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="you@yourshop.com"></label><label class="field">Password<input name="password" type="password" required minlength="8" maxlength="128" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}" placeholder="Your password"><small>At least 8 characters. No complicated rules.</small></label><p class="form-error" id="auth-error" role="alert" ${message ? '' : 'hidden'}>${escape(message)}</p><button class="button primary full" type="submit" id="auth-submit">${mode === 'signup' ? 'Create account' : 'Sign in'}</button></fieldset></form><p class="auth-switch"><span id="auth-switch-copy">${mode === 'signup' ? 'Already have an account?' : 'New here?'}</span> <button class="quiet-link" id="auth-switch">${mode === 'signup' ? 'Sign in' : 'Create an account'}</button></p><p class="fine-print">Your originals and drafts are private. Publish your website when you are ready.</p></div></section></main>`;
+        const form = $('#auth-form', root);
+        $('fieldset', form).disabled = false;
+        $('#auth-switch', root).onclick = () => { if (authBusy)
+            return; const email = form.elements.email.value; mode = mode === 'login' ? 'signup' : 'login'; renderAuth('', invited); $('#auth-form', root).elements.email.value = email; };
+        form.onsubmit = async (e) => { e.preventDefault(); if (authBusy || !form.reportValidity())
+            return; authBusy = true; buttonBusy($('#auth-submit', root), true, mode === 'signup' ? 'Creating your shop…' : 'Signing in…'); $('#auth-switch', root).disabled = true; setError($('#auth-error', root), ''); try {
+            const result = await api('/auth/' + mode, { method: 'POST', data: { email: form.elements.email.value.trim(), password: form.elements.password.value } });
+            form.elements.password.value = '';
+            pendingToken = '';
+            await begin(result.shop?.id);
+        }
+        catch (error) {
+            setError($('#auth-error', root), error);
+        }
+        finally {
+            authBusy = false;
+            buttonBusy($('#auth-submit', root), false);
+            const toggle = $('#auth-switch', root);
+            if (toggle)
+                toggle.disabled = false;
+            if (queuedToken) {
+                const token = queuedToken;
+                queuedToken = '';
+                history.replaceState(null, '', location.pathname + '#invite=' + token);
+                begin();
+            }
+        } };
+    }
+    function renderAccessError() { root.innerHTML = `<main id="main" class="initial-state"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">SHOP ACCESS</p><h1>This shop isn’t linked to your account.</h1><p>Open the private invitation for this shop, or choose one of your own saved shops.</p><div class="access-shops">${session.shops.map(s => `<a class="button secondary" href="/v2/seller/${escape(s.slug)}">${escape(s.name)}</a>`).join('')}</div><button class="quiet-link" id="access-signout">Use another account</button></main>`; $('#access-signout', root).onclick = signOut; }
+    async function refreshData() { const [info, products, assets, collections] = await Promise.all([shopApi(context.shop, ''), shopApi(context.shop, 'products'), shopApi(context.shop, 'assets'), shopApi(context.shop, 'collections')]); shop = info.shop; context.shop = shop; context.products = products.products || []; context.assets = assets.assets || []; context.collections = collections.collections || []; }
+    async function refreshShop() { const info = await shopApi(context.shop, ''); shop = info.shop; context.shop = shop; const title = $('#workspace-shop-name', root); if (title)
+        title.textContent = shop.name; const link = $('#open-live-site', root); if (link)
+        link.href = '/v2/s/' + shop.slug; const publish = $('#publish-state', root); if (publish)
+        publish.textContent = shop.publishedRevisionId ? 'Website published' : 'Your website is a draft'; }
+    function renderShell() {
+        root.innerHTML = `<div class="seller-app"><aside class="sidebar"><a class="wordmark" href="/v2/seller">rd<span>.</span>ai <small>STUDIO</small></a><div class="workspace-shop"><span class="shop-initial">${escape(shop.name.slice(0, 1).toUpperCase())}</span><div><strong id="workspace-shop-name">${escape(shop.name)}</strong><span>Your workspace</span></div></div>${session.shops.length > 1 ? `<label class="field shop-switcher"><span class="visually-hidden">Switch shop</span><select id="workspace-shop-select">${session.shops.map(s => `<option value="${escape(s.slug)}" ${s.id === shop.id ? 'selected' : ''}>${escape(s.name)}</option>`).join('')}</select></label>` : ''}<nav class="sidebar-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label}</span></button>`).join('')}</nav><a class="sidebar-public-link" id="open-live-site" href="/v2/s/${escape(shop.slug)}" target="_blank" rel="noopener noreferrer">${icon('external')} Open your website</a><div class="sidebar-account"><span class="account-avatar">${escape((session.user.displayName || session.user.email || 'S').slice(0, 1).toUpperCase())}</span><div><strong>${escape(session.user.displayName || 'Your account')}</strong><small>${escape(session.user.email)}</small></div><button id="signout" class="icon-button" aria-label="Sign out">${icon('logout')}</button></div></aside><div class="workspace-main"><header class="workspace-header"><a class="wordmark mobile-brand" href="/v2/seller">rd<span>.</span>ai</a><div class="workspace-status"><span class="status-dot ready"></span><span id="draft-state">Saved to your workspace</span></div><div class="workspace-actions"><span id="publish-state" class="helper">${shop.publishedRevisionId ? 'Website published' : 'Your website is a draft'}</span><button class="button secondary small" id="preview-saved">Preview</button><button class="button primary small" id="publish-website">Publish website</button></div></header><main id="main" class="workspace-content" tabindex="-1"></main><footer class="workspace-footer"><span>Original stories. Your own storefront.</span><span>rd.ai studio</span></footer></div><nav class="mobile-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label === 'Collection' ? 'Pieces' : label}</span></button>`).join('')}</nav></div>`;
+        for (const button of $$('[data-nav]', root))
+            button.onclick = () => navigate(button.dataset.nav);
+        $('#signout', root).onclick = signOut;
+        $('#workspace-shop-select', root)?.addEventListener('change', e => { if (dirty && !confirm('You have unsaved changes. Switch shops anyway?')) {
+            e.target.value = shop.slug;
+            return;
+        } location.assign('/v2/seller/' + e.target.value); });
+        $('#preview-saved', root).onclick = preview;
+        $('#publish-website', root).onclick = publish;
+    }
+    async function navigate(next, { force = false } = {}) { if (!force && next === view)
+        return; if (!force && dirty && !confirm('You have unsaved changes. Leave without saving?'))
+        return; cleanup?.(); cleanup = null; context.saveWebsite = null; dirty = false; view = next; const run = ++epoch; for (const button of $$('[data-nav]', root)) {
+        const selected = button.dataset.nav === view;
+        button.classList.toggle('selected', selected);
+        if (selected)
+            button.setAttribute('aria-current', 'page');
+        else
+            button.removeAttribute('aria-current');
+    } const main = $('#main', root); if (!main)
+        return; const panel = document.createElement('div'); panel.className = 'workspace-page'; main.replaceChildren(panel); panel.innerHTML = '<div class="inline-loading"><span class="loader"></span><p>Opening…</p></div>'; window.scrollTo({ top: 0, behavior: 'instant' }); try {
+        const render = { collection: renderCollection, media: renderMedia, website: renderWebsite, imports: renderImports, settings: renderSettings }[view] || renderCollection;
+        const dispose = await render(panel, context);
+        if (run !== epoch) {
+            dispose?.();
+            return;
+        }
+        cleanup = dispose;
+        $('#draft-state', root).textContent = 'Saved to your workspace';
+    }
+    catch (error) {
+        if (run !== epoch)
+            return;
+        panel.innerHTML = `<div class="panel page-error"><h2>This page couldn’t load.</h2><p>${escape(error.message)}</p><button class="button secondary" id="retry-page">Try again</button></div>`;
+        $('#retry-page', panel).onclick = () => navigate(view, { force: true });
+    } }
+    async function refresh() { await refreshData(); await navigate(view, { force: true }); }
+    async function signOut() { if (dirty && !confirm('You have unsaved changes. Sign out anyway?'))
+        return; try {
+        await api('/auth/logout', { method: 'POST', data: {} });
+        epoch++;
+        closePrivateDialogs();
+        cleanup?.();
+        dirty = false;
+        pendingToken = '';
+        context.products = [];
+        context.assets = [];
+        context.collections = [];
+        mode = 'login';
+        renderAuth();
+    }
+    catch (error) {
+        toast(error.message, 'error');
+    } }
+    async function preview() { try {
+        const data = await shopApi(context.shop, 'preview');
+        const dialog = document.createElement('dialog');
+        dialog.className = 'website-preview-dialog';
+        dialog.innerHTML = `<div class="preview-dialog-header"><span>Saved draft · Private preview</span><button class="icon-button" aria-label="Close website preview">${icon('close')}</button></div><div id="full-website-preview"></div>`;
+        document.body.append(dialog);
+        dialog.showModal();
+        const dispose = renderStorefront($('#full-website-preview', dialog), data.storefront, { preview: true });
+        $('.preview-dialog-header button', dialog).onclick = () => { dispose?.(); dialog.close(); dialog.remove(); };
+        dialog.addEventListener('cancel', () => { dispose?.(); dialog.remove(); });
+    }
+    catch (error) {
+        toast(error.message, 'error');
+    } }
+    async function publish() { if (dirty) {
+        toast('Save your draft changes before publishing.');
+        return;
+    } const button = $('#publish-website', root); buttonBusy(button, true, 'Publishing…'); try {
+        await shopApi(context.shop, 'publish', { method: 'POST', data: { expectedVersion: context.shop.draftVersion } });
+        await refreshShop();
+        toast('Your website is published. The customer link now shows this version.');
+        if (view === 'website')
+            await navigate(view, { force: true });
+    }
+    catch (error) {
+        toast(error.message, 'error');
+    }
+    finally {
+        buttonBusy(button, false);
+    } }
+    document.addEventListener('v2-signed-out', () => { epoch++; closePrivateDialogs(); cleanup?.(); dirty = false; context.products = []; context.assets = []; context.collections = []; renderAuth('Sign in again to open your saved shop.'); });
+    window.addEventListener('beforeunload', e => { if (dirty) {
+        e.preventDefault();
+        e.returnValue = '';
+    } });
+    window.addEventListener('hashchange', () => { const token = fragmentToken(); if (!token)
+        return; if (authBusy) {
+        queuedToken = token;
+        return;
+    } if (dirty && !confirm('You have unsaved changes. Open this shop invitation?'))
+        return; begin(); });
+    await begin();
+}

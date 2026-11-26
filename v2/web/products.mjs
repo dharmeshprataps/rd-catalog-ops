@@ -1,0 +1,148 @@
+import { shopApi, uploadAsset } from './api.mjs';
+import { $, $$, escape, assetUrl, money, icon, mediaTile, emptyState, enableImageFallback, setError, toast, buttonBusy } from './dom.mjs';
+import { coverOf } from './storefront.mjs';
+const PRODUCT_FIELDS = ['title', 'description', 'colour', 'fabric', 'work', 'availability'];
+const statusLabel = status => ({ draft: 'Draft', active: 'Ready for website', archived: 'Archived' }[status] || 'Draft');
+export async function renderCollection(root, context) {
+    const result = await shopApi(context.shop, 'products');
+    context.products = result.products || [];
+    const collections = await shopApi(context.shop, 'collections');
+    context.collections = collections.collections || [];
+    let filter = 'all', query = '';
+    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR COLLECTION</p><h1>A place for every piece.</h1><p class="page-description">Bring your products together. Make the details your own.</p></div><button class="button primary" id="add-product">${icon('plus')} Add product</button></div><div class="collection-overview"><div><strong>${context.products.filter(p => p.status !== 'archived').length}</strong><span>pieces in your collection</span></div><div><strong>${context.products.filter(p => p.status === 'active').length}</strong><span>ready for your website</span></div><div><strong>${context.collections.length}</strong><span>curated collections</span></div><a class="quiet-link" href="#" id="collection-import-link">Bring in your Instagram ${icon('chevron')}</a></div><div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter products">${[['all', 'All pieces'], ['draft', 'Drafts'], ['active', 'Ready'], ['archived', 'Archived']].map(([value, label]) => `<button data-filter="${value}" class="${value === 'all' ? 'selected' : ''}">${label}</button>`).join('')}</div><label class="search-field"><span class="visually-hidden">Search products</span><input type="search" id="product-search" placeholder="Find a piece"></label></div><div id="collection-grid" class="product-grid"></div><section class="collections-panel panel"><div class="panel-heading"><div><p class="eyebrow">YOUR OWN EDITS</p><h2>Collections</h2><p class="muted">Bring related pieces together on your website.</p></div><button class="button secondary small" id="add-collection">${icon('plus')} New collection</button></div><div id="collections-list" class="collections-list"></div></section>`;
+    const draw = () => { const selected = context.products.filter(p => (filter === 'all' ? p.status !== 'archived' : p.status === filter) && (!query || [p.title, p.description, p.colour].join(' ').toLowerCase().includes(query))); const grid = $('#collection-grid', root); grid.innerHTML = selected.map(p => `<article class="product-card"><button type="button" class="product-card-image" data-edit-product="${escape(p.id)}" aria-label="Edit ${escape(p.title)}">${mediaTile(coverOf(p))}<span class="product-status status-${escape(p.status)}">${statusLabel(p.status)}</span></button><div class="product-card-copy"><p class="product-card-type">${escape(p.colour || 'YOUR ORIGINAL CONTENT')}</p><h3><button data-edit-product="${escape(p.id)}">${escape(p.title)}</button></h3><p>${p.priceOnRequest || p.priceMinor === null ? 'Price on request' : escape(money(p.priceMinor, p.currency))}</p><div class="product-card-foot"><span>${p.media?.filter(m => m.kind === 'photo').length || 0} photos · ${p.media?.filter(m => m.kind === 'video').length || 0} videos</span><button class="quiet-link" data-edit-product="${escape(p.id)}">Edit ${icon('chevron')}</button></div></div></article>`).join('') || emptyState(filter === 'all' ? 'Your first piece starts here.' : 'No pieces here yet.', filter === 'all' ? 'Upload a few original photos or bring in an Instagram post. You can add the details at your own pace.' : 'Try another view or add a new product.', filter === 'all' ? '<button class="button primary" id="empty-add-product">Add your first product</button>' : ''); enableImageFallback(grid); $('#empty-add-product', root)?.addEventListener('click', () => openProductEditor(null, context)); };
+    const drawCollections = () => { $('#collections-list', root).innerHTML = context.collections.map(c => `<button class="collection-row" data-edit-collection="${escape(c.id)}"><span class="collection-monogram">${escape(c.name.slice(0, 1).toUpperCase())}</span><span><strong>${escape(c.name)}</strong><small>${c.productIds?.length || 0} pieces</small></span>${icon('chevron')}</button>`).join('') || '<p class="muted">Create your first collection when you have a few pieces ready.</p>'; };
+    draw();
+    drawCollections();
+    $('#add-product', root).onclick = () => openProductEditor(null, context);
+    $('#add-collection', root).onclick = () => openCollectionEditor(null, context);
+    $('#collection-import-link', root).onclick = e => { e.preventDefault(); context.navigate('imports'); };
+    $('#product-search', root).oninput = e => { query = e.target.value.trim().toLowerCase(); draw(); };
+    root.addEventListener('click', event => { const tab = event.target.closest('[data-filter]'); if (tab) {
+        filter = tab.dataset.filter;
+        $$('[data-filter]', root).forEach(b => b.classList.toggle('selected', b === tab));
+        draw();
+    } const p = event.target.closest('[data-edit-product]'); if (p)
+        openProductEditor(context.products.find(item => item.id === p.dataset.editProduct), context); const c = event.target.closest('[data-edit-collection]'); if (c)
+        openCollectionEditor(context.collections.find(item => item.id === c.dataset.editCollection), context); });
+}
+export async function openProductEditor(product, context, { initialMedia = [], initialTitle = '' } = {}) {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'editor-dialog';
+    dialog.id = 'product-editor';
+    let media = [...(product?.media || initialMedia)], coverAssetId = product?.coverAssetId || media.find(m => m.kind === 'photo')?.id || null, uploading = false, saving = false, dirty = false;
+    const values = { title: product?.title || initialTitle, description: product?.description || '', colour: product?.colour || '', fabric: product?.fabric || '', work: product?.work || '', availability: product?.availability || '', priceMinor: product?.priceMinor ?? null, priceOnRequest: product?.priceOnRequest ?? true, sizes: product?.sizes || [], reelUrls: product?.reelUrls || [] };
+    dialog.innerHTML = `<form id="product-editor-form"><header class="dialog-header"><div><p class="eyebrow">${product ? 'EDIT PIECE' : 'ADD A PIECE'}</p><h2>${product ? 'Make the details yours.' : 'Start with the original.'}</h2></div><button type="button" class="icon-button close-editor" aria-label="Close product editor">${icon('close')}</button></header><div class="editor-layout"><section class="editor-media"><div class="panel-heading"><div><h3>Photos & videos</h3><p class="muted">Choose a clear original photo for the cover.</p></div><button type="button" class="quiet-link" id="choose-library">Choose from media</button></div><label class="upload-drop"><input id="product-files" type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4"><span>${icon('plus')}</span><strong>Add photos or videos</strong><small>JPEG, PNG, WebP up to 8 MB · MP4 up to 25 MB</small></label><p id="product-upload-status" class="helper" role="status"></p><div id="editor-gallery" class="editor-gallery"></div><label class="field">Original Instagram links <span class="optional">optional</span><textarea name="reelUrls" rows="3" placeholder="One Reel or post link per line">${escape(values.reelUrls.join('\n'))}</textarea><small>Keep original source links alongside your own media.</small></label></section><section class="editor-details"><label class="field">Product name <span class="required">required</span><input name="title" value="${escape(values.title)}" maxlength="180" required placeholder="For example, rose embroidered lehenga"></label><label class="field">Description<textarea name="description" rows="4" maxlength="4000" placeholder="What would you like a customer to know?">${escape(values.description)}</textarea></label><div class="form-pair"><label class="field">Price (₹)<input name="price" type="number" min="0" step="0.01" value="${values.priceMinor === null ? '' : values.priceMinor / 100}" ${values.priceOnRequest ? 'disabled' : ''} placeholder="0.00"></label><label class="switch-field price-request"><input name="priceOnRequest" type="checkbox" ${values.priceOnRequest ? 'checked' : ''}><span>Price on request</span></label></div><label class="field">Sizes<input name="sizes" value="${escape(values.sizes.join(', '))}" placeholder="S, M, L, XL"><small>Separate sizes with commas. Leave unknown details empty.</small></label><div class="form-pair"><label class="field">Colour<input name="colour" value="${escape(values.colour)}" maxlength="120"></label><label class="field">Fabric<input name="fabric" value="${escape(values.fabric)}" maxlength="120"></label></div><label class="field">Work / embellishment<input name="work" value="${escape(values.work)}" maxlength="300" placeholder="Only details you can confirm"></label><label class="field">Availability<input name="availability" value="${escape(values.availability)}" maxlength="120" placeholder="For example, made to order"></label><label class="field">Display order<input name="sortOrder" type="number" min="0" step="1" value="${product?.sortOrder ?? context.products?.length ?? 0}"><small>Smaller numbers appear first in your collection.</small></label><p class="soft-note">These details belong to your product. An Instagram re-import will preserve your corrections.</p></section></div><footer class="dialog-footer"><p id="product-editor-error" class="form-error" role="alert" hidden></p><span class="helper">${product ? statusLabel(product.status) : 'Private until you publish your website.'}</span><div class="action-row">${product ? `<button type="button" class="button ghost" id="archive-product">${product.status === 'archived' ? 'Restore draft' : 'Archive'}</button>` : ''}<button type="submit" class="button secondary" name="action" value="draft">Save draft</button><button type="submit" class="button primary" name="action" value="active">Ready for website ${icon('check')}</button></div></footer></form>`;
+    document.body.append(dialog);
+    dialog.showModal();
+    const form = $('#product-editor-form', dialog);
+    const drawGallery = () => { $('#editor-gallery', dialog).innerHTML = media.map((m, index) => `<article class="editor-media-card">${mediaTile(m)}${m.validationStatus === 'pending' ? '<span class="processing-badge">Video processing</span>' : ''}<div class="editor-media-controls">${m.kind === 'photo' ? `<button type="button" class="${m.id === coverAssetId ? 'selected' : ''}" data-cover="${escape(m.id)}">${m.id === coverAssetId ? 'Cover' : 'Make cover'}</button>` : '<span class="helper">Video</span>'}<button type="button" data-move="${index}" data-direction="-1" aria-label="Move media ${index + 1} earlier" ${!index ? 'disabled' : ''}>${icon('arrowUp')}</button><button type="button" data-move="${index}" data-direction="1" aria-label="Move media ${index + 1} later" ${index === media.length - 1 ? 'disabled' : ''}>${icon('arrowDown')}</button><button type="button" data-remove="${index}" aria-label="Remove media ${index + 1}">${icon('close')}</button></div></article>`).join(''); enableImageFallback($('#editor-gallery', dialog)); };
+    drawGallery();
+    const close = () => { if (saving || uploading) {
+        toast('Please wait for the current upload or save to finish.');
+        return;
+    } if (dirty && !confirm('You have unsaved product changes. Leave without saving?'))
+        return; for (const v of $$('video', dialog))
+        v.pause(); context.setDirty(false); dialog.close(); dialog.remove(); };
+    $('.close-editor', dialog).onclick = close;
+    dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
+    form.addEventListener('input', () => dirty = true);
+    form.elements.priceOnRequest.onchange = () => { form.elements.price.disabled = form.elements.priceOnRequest.checked; dirty = true; context.setDirty(true); };
+    $('#editor-gallery', dialog).onclick = e => { const cover = e.target.closest('[data-cover]'); if (cover) {
+        coverAssetId = cover.dataset.cover;
+        dirty = true;
+        context.setDirty(true);
+        drawGallery();
+    } const remove = e.target.closest('[data-remove]'); if (remove) {
+        const [index] = [Number(remove.dataset.remove)], removed = media.splice(index, 1)[0];
+        if (removed.id === coverAssetId)
+            coverAssetId = media.find(m => m.kind === 'photo')?.id || null;
+        dirty = true;
+        context.setDirty(true);
+        drawGallery();
+    } const move = e.target.closest('[data-move]'); if (move) {
+        const from = Number(move.dataset.move), to = from + Number(move.dataset.direction);
+        if (to >= 0 && to < media.length) {
+            [media[from], media[to]] = [media[to], media[from]];
+            dirty = true;
+            context.setDirty(true);
+            drawGallery();
+        }
+    } };
+    $('#product-files', dialog).onchange = async (e) => { const files = [...e.target.files]; if (!files.length)
+        return; uploading = true; setError($('#product-editor-error', dialog), ''); for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        $('#product-upload-status', dialog).textContent = `Uploading ${i + 1} of ${files.length}: ${file.name}`;
+        try {
+            const asset = await uploadAsset(context.shop, file);
+            if (!media.some(m => m.id === asset.id))
+                media.push(asset);
+            if (!coverAssetId && asset.kind === 'photo')
+                coverAssetId = asset.id;
+            dirty = true;
+            context.setDirty(true);
+            drawGallery();
+        }
+        catch (error) {
+            setError($('#product-editor-error', dialog), error);
+        }
+    } uploading = false; $('#product-upload-status', dialog).textContent = 'Completed uploads are saved in your media library.'; e.target.value = ''; };
+    $('#choose-library', dialog).onclick = () => openMediaPicker(context, { selected: media.map(m => m.id), onChoose: assets => { for (const asset of assets)
+            if (!media.some(m => m.id === asset.id))
+                media.push(asset); if (!coverAssetId)
+            coverAssetId = media.find(m => m.kind === 'photo')?.id || null; dirty = true; context.setDirty(true); drawGallery(); } });
+    const save = async (status, button) => { if (uploading || saving)
+        return; if (!form.reportValidity())
+        return; setError($('#product-editor-error', dialog), ''); saving = true; buttonBusy(button, true); try {
+        const payload = Object.fromEntries(PRODUCT_FIELDS.map(key => [key, form.elements[key].value.trim()]));
+        payload.priceOnRequest = form.elements.priceOnRequest.checked;
+        payload.priceMinor = payload.priceOnRequest || form.elements.price.value === '' ? null : Math.round(Number(form.elements.price.value) * 100);
+        payload.currency = 'INR';
+        payload.sizes = form.elements.sizes.value.split(',').map(s => s.trim()).filter(Boolean);
+        payload.reelUrls = form.elements.reelUrls.value.split(/\n/).map(s => s.trim()).filter(Boolean);
+        payload.status = status;
+        payload.sortOrder = Number(form.elements.sortOrder.value) || 0;
+        payload.media = media.map((m, position) => ({ assetId: m.id, position }));
+        payload.coverAssetId = coverAssetId;
+        if (product)
+            payload.expectedVersion = product.version;
+        await shopApi(context.shop, product ? 'products/' + product.id : 'products', { method: product ? 'PATCH' : 'POST', data: payload });
+        dirty = false;
+        context.setDirty(false);
+        dialog.close();
+        dialog.remove();
+        toast(status === 'active' ? 'Piece saved and ready for your next website publish.' : 'Your draft is saved.');
+        await context.refresh();
+    }
+    catch (error) {
+        setError($('#product-editor-error', dialog), error);
+    }
+    finally {
+        saving = false;
+        buttonBusy(button, false);
+    } };
+    form.onsubmit = e => { e.preventDefault(); save(e.submitter?.value || 'draft', e.submitter); };
+    $('#archive-product', dialog)?.addEventListener('click', e => save(product.status === 'archived' ? 'draft' : 'archived', e.currentTarget));
+}
+export async function openMediaPicker(context, { selected = [], onChoose, single = false, kind } = {}) { const data = await shopApi(context.shop, 'assets'), assets = (data.assets || []).filter(a => !kind || a.kind === kind), chosen = new Set(single ? [] : selected); const dialog = document.createElement('dialog'); dialog.className = 'media-picker'; dialog.innerHTML = `<header class="dialog-header"><div><p class="eyebrow">YOUR ORIGINALS</p><h2>Choose ${single ? 'an image' : 'media'}.</h2></div><button class="icon-button" aria-label="Close media picker">${icon('close')}</button></header><div class="media-picker-grid">${assets.map(a => `<label class="picker-tile">${mediaTile(a)}<input type="${single ? 'radio' : 'checkbox'}" name="pick" value="${escape(a.id)}" ${chosen.has(a.id) ? 'checked' : ''}><span>${a.kind === 'video' ? 'Video' : 'Photo'}${a.validationStatus === 'pending' ? ' · processing' : ''}</span></label>`).join('') || emptyState('Your media library is empty.', 'Upload an original photo or video first.')}</div><footer class="dialog-footer"><span class="helper">Original files stay saved when you remove them from a product.</span><button class="button primary" id="choose-media-done">Use selected</button></footer>`; document.body.append(dialog); dialog.showModal(); const close = () => { dialog.close(); dialog.remove(); }; $('.dialog-header button', dialog).onclick = close; dialog.oncancel = e => { e.preventDefault(); close(); }; $('#choose-media-done', dialog).onclick = () => { const ids = $$('input:checked', dialog).map(i => i.value); onChoose(assets.filter(a => ids.includes(a.id))); close(); }; enableImageFallback(dialog); }
+async function openCollectionEditor(collection, context) { const dialog = document.createElement('dialog'); dialog.className = 'small-dialog'; dialog.innerHTML = `<form><header class="dialog-header"><div><p class="eyebrow">CURATE YOUR COLLECTION</p><h2>${collection ? 'Edit collection' : 'Bring pieces together.'}</h2></div><button class="icon-button" type="button" aria-label="Close collection editor">${icon('close')}</button></header><div class="dialog-body"><label class="field">Collection name<input name="name" required maxlength="100" value="${escape(collection?.name || '')}" placeholder="The festive edit"></label><label class="field">Collection address<input name="slug" required pattern="[a-z0-9]+(?:-[a-z0-9]+)*" value="${escape(collection?.slug || '')}" placeholder="festive-edit"></label><label class="field">Order<input name="sortOrder" type="number" min="0" value="${collection?.sortOrder ?? context.collections.length}"></label><div class="product-checklist">${context.products.filter(p => p.status !== 'archived').map(p => `<label><input type="checkbox" name="products" value="${escape(p.id)}" ${collection?.productIds?.includes(p.id) ? 'checked' : ''}><span>${escape(p.title)}</span></label>`).join('') || '<p class="muted">Add products to your collection after you create them.</p>'}</div><p class="form-error" role="alert" hidden></p></div><footer class="dialog-footer">${collection ? '<button type="button" class="button ghost" id="delete-collection">Remove collection</button>' : ''}<button class="button primary" type="submit">Save collection</button></footer></form>`; document.body.append(dialog); dialog.showModal(); const form = $('form', dialog), close = () => { dialog.close(); dialog.remove(); }; $('.dialog-header button', dialog).onclick = close; form.elements.name.oninput = () => { if (!collection)
+    form.elements.slug.value = form.elements.name.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }; form.onsubmit = async (e) => { e.preventDefault(); const button = $('button[type=submit]', form); buttonBusy(button, true); try {
+    await shopApi(context.shop, collection ? 'collections/' + collection.id : 'collections', { method: collection ? 'PATCH' : 'POST', data: { name: form.elements.name.value.trim(), slug: form.elements.slug.value.trim(), sortOrder: Number(form.elements.sortOrder.value) || 0, coverAssetId: collection?.coverAssetId || null, productIds: $$('input[name=products]:checked', form).map(i => i.value), ...(collection ? { expectedVersion: collection.version } : {}) } });
+    close();
+    toast('Collection saved.');
+    context.refresh();
+}
+catch (error) {
+    setError($('.form-error', form), error);
+}
+finally {
+    buttonBusy(button, false);
+} }; $('#delete-collection', dialog)?.addEventListener('click', async () => { if (!confirm('Remove this collection? Your products will stay saved.'))
+    return; try {
+    await shopApi(context.shop, 'collections/' + collection.id + '?expectedVersion=' + collection.version, { method: 'DELETE' });
+    close();
+    context.refresh();
+}
+catch (error) {
+    setError($('.form-error', form), error);
+} }); }

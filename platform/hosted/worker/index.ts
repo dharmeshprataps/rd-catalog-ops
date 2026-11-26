@@ -9,6 +9,7 @@ import { handleStorefrontRequest } from '../server/storefront-bff.mjs';
 import { handleProspectPreview } from '../server/outreach-prospects.mjs';
 import { handleInsightsRequest } from '../server/insights.mjs';
 import { demoCatalogue } from '../server/demo-catalogue.mjs';
+import { handleV2 } from '../server/v2/server/app.mjs';
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
@@ -33,6 +34,7 @@ const worker = {
     }
     return runWithConnectorBinding(binding, () => {
       const path = new URL(request.url).pathname;
+      if (path === '/api/v2' || path.startsWith('/api/v2/')) return handleV2(request, env);
       // These bounded standard Request handlers own their upload parsing. Do not
       // feed video multipart bodies through React's progressive-action parser.
       if (path.startsWith('/api/storefront/v1/previews/')) return handleProspectPreview(request, env);

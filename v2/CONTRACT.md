@@ -1,0 +1,32 @@
+# V2 application contract
+
+This is a new application inside the same repository. `/v2` and `/api/v2` use only `v2_` tables and v2 sessions. V1 remains independently available.
+
+- API errors: `{error:{code,message}}`; shared helpers live in `server/core.mjs`.
+- Signup is email/password; account, first shop, membership and default theme are one transaction.
+- Shop access is solely explicit membership. Every private route includes the shop ID.
+- Assets contain immutable hashes, provenance, parent/source references and persistent quality results. Videos wait for full worker decoding before becoming ready.
+- Products and appearance settings are private drafts. Publishing writes one immutable public snapshot; failed or concurrent publishing cannot expose partial changes.
+- All public media must be referenced by the current publication. Seller media additionally requires membership.
+- Instagram is an intake adapter. Cloud jobs own status, leases and results; the worker does not create a second local job authority.
+- No model generation, virtual try-on, shopper-photo uploads, inventory or checkout.
+
+## Web and API routes
+
+Seller: `/v2`, `/v2/seller`, `/v2/seller/:slug`. Public shop: `/v2/s/:slug`. Static application assets: `/v2/assets/*`.
+
+Authentication: POST `/api/v2/auth/signup`, `/login`, `/logout`; GET `/api/v2/session`.
+
+Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.
+
+Public reads: `/api/v2/storefront/:slug`, `/api/v2/media/:assetId`. Public metrics accept a bounded event allowlist and never claim WhatsApp taps are sales.
+
+Operator job routes require the existing private operator credential and a per-job lease for every job write. Credentials are never passed to the seller browser.
+
+## Appearance
+
+The schema in `server/config.mjs` supports boutique/editorial/minimal layouts, rose/sand/ink/sage palettes, serif/sans fonts, 1–3 columns, portrait/square media, contain/cover fit, a headline, subheading, featured products and ordered supported sections. Logo and hero are shop-owned asset references.
+
+## Job and source projection
+
+Import jobs expose `{id,kind,status,stage,progress,error,createdAt,updatedAt}`. Sources expose original links and validated assets, independently of whether a product was created. Profile intake defaults to 30 accessible posts, maximum 100, in profile order.

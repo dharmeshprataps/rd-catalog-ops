@@ -127,3 +127,236 @@ export const instagramCapturedPosts = sqliteTable('instagram_captured_posts', {
   photoMediaIdsJson:text('photo_media_ids_json').notNull().default('[]'), videoMediaId:text('video_media_id').references(()=>media.id),
   inputHash:text('input_hash').notNull(), capturedAt:text('captured_at').notNull(),
 },table=>[uniqueIndex('instagram_capture_source_idx').on(table.jobId,table.sourcePostId),uniqueIndex('instagram_capture_url_idx').on(table.jobId,table.sourceUrl),uniqueIndex('instagram_capture_position_idx').on(table.jobId,table.position),index('instagram_capture_shop_idx').on(table.shopId,table.capturedAt)]);
+
+// V2 schema: independent records; legacy tables above remain unchanged.
+
+export const v2Accounts = sqliteTable('v2_accounts', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull(),
+  displayName: text('display_name').notNull(),
+  passwordHash: text('password_hash').notNull(),
+  createdAt: integer('created_at').notNull(),
+}, table => [uniqueIndex('v2_accounts_email_unique').on(table.email)]);
+
+export const v2Sessions = sqliteTable('v2_sessions', {
+  tokenHash: text('token_hash').primaryKey(),
+  accountId: text('account_id').notNull().references(() => v2Accounts.id),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+}, table => [index('v2_sessions_account_id_created_at_idx').on(table.accountId,table.createdAt),index('v2_sessions_expires_at_idx').on(table.expiresAt)]);
+
+export const v2AuthLimits = sqliteTable('v2_auth_limits', {
+  key: text('key').primaryKey(),
+  windowStart: integer('window_start').notNull(),
+  count: integer('count').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+}, table => [index('v2_auth_limits_expires_at_idx').on(table.expiresAt)]);
+
+export const v2Shops = sqliteTable('v2_shops', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull(),
+  name: text('name').notNull(),
+  instagramHandle: text('instagram_handle').notNull().default(''),
+  whatsappNumber: text('whatsapp_number').notNull().default(''),
+  description: text('description').notNull().default(''),
+  logoAssetId: text('logo_asset_id'),
+  heroAssetId: text('hero_asset_id'),
+  draftVersion: integer('draft_version').notNull().default(1),
+  mutationToken: text('mutation_token').notNull().default(''),
+  publishedRevisionId: text('published_revision_id'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, table => [uniqueIndex('v2_shops_slug_unique').on(table.slug)]);
+
+export const v2Memberships = sqliteTable('v2_memberships', {
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  accountId: text('account_id').notNull().references(() => v2Accounts.id),
+  role: text('role').notNull().default('owner'),
+  createdAt: text('created_at').notNull(),
+}, table => [primaryKey({columns:[table.shopId,table.accountId]}),index('v2_memberships_account_id_created_at_idx').on(table.accountId,table.createdAt)]);
+
+export const v2Themes = sqliteTable('v2_themes', {
+  shopId: text('shop_id').primaryKey().references(() => v2Shops.id),
+  configJson: text('config_json').notNull(),
+  version: integer('version').notNull().default(1),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const v2Assets = sqliteTable('v2_assets', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  objectKey: text('object_key').notNull(),
+  sha256: text('sha256').notNull(),
+  kind: text('kind').notNull(),
+  mimeType: text('mime_type').notNull(),
+  byteSize: integer('byte_size').notNull(),
+  width: integer('width'),
+  height: integer('height'),
+  durationMs: integer('duration_ms'),
+  provenance: text('provenance').notNull(),
+  sourcePostId: text('source_post_id'),
+  parentAssetId: text('parent_asset_id'),
+  frameTimestampMs: integer('frame_timestamp_ms'),
+  validationStatus: text('validation_status').notNull().default('pending'),
+  qualityJson: text('quality_json').notNull().default('{}'),
+  createdAt: text('created_at').notNull(),
+}, table => [uniqueIndex('v2_assets_shop_id_sha256_unique').on(table.shopId,table.sha256),uniqueIndex('v2_assets_object_key_unique').on(table.objectKey),index('v2_assets_shop_id_validation_status_idx').on(table.shopId,table.validationStatus)]);
+
+export const v2Products = sqliteTable('v2_products', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  title: text('title').notNull().default(''),
+  description: text('description').notNull().default(''),
+  priceMinor: integer('price_minor'),
+  currency: text('currency').notNull().default('INR'),
+  priceOnRequest: integer('price_on_request').notNull().default(1),
+  sizesJson: text('sizes_json').notNull().default('[]'),
+  colour: text('colour').notNull().default(''),
+  fabric: text('fabric').notNull().default(''),
+  work: text('work').notNull().default(''),
+  availability: text('availability').notNull().default(''),
+  status: text('status').notNull().default('draft'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  version: integer('version').notNull().default(1),
+  coverAssetId: text('cover_asset_id'),
+  reelUrlsJson: text('reel_urls_json').notNull().default('[]'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, table => [index('v2_products_shop_id_status_sort_order_idx').on(table.shopId,table.status,table.sortOrder)]);
+
+export const v2ProductMedia = sqliteTable('v2_product_media', {
+  productId: text('product_id').notNull().references(() => v2Products.id),
+  assetId: text('asset_id').notNull().references(() => v2Assets.id),
+  position: integer('position').notNull(),
+}, table => [primaryKey({columns:[table.productId,table.assetId]}),index('v2_product_media_asset_id_idx').on(table.assetId)]);
+
+export const v2Collections = sqliteTable('v2_collections', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  name: text('name').notNull(),
+  slug: text('slug').notNull(),
+  coverAssetId: text('cover_asset_id'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  version: integer('version').notNull().default(1),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, table => [uniqueIndex('v2_collections_shop_id_slug_unique').on(table.shopId,table.slug),index('v2_collections_shop_id_sort_order_idx').on(table.shopId,table.sortOrder)]);
+
+export const v2CollectionProducts = sqliteTable('v2_collection_products', {
+  collectionId: text('collection_id').notNull().references(() => v2Collections.id),
+  productId: text('product_id').notNull().references(() => v2Products.id),
+  position: integer('position').notNull(),
+}, table => [primaryKey({columns:[table.collectionId,table.productId]})]);
+
+export const v2Publications = sqliteTable('v2_publications', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  revision: integer('revision').notNull(),
+  snapshotJson: text('snapshot_json').notNull(),
+  contentHash: text('content_hash').notNull(),
+  publishedBy: text('published_by').notNull().references(() => v2Accounts.id),
+  createdAt: text('created_at').notNull(),
+}, table => [uniqueIndex('v2_publications_shop_id_revision_unique').on(table.shopId,table.revision)]);
+
+export const v2PublicationAssets = sqliteTable('v2_publication_assets', {
+  publicationId: text('publication_id').notNull().references(() => v2Publications.id),
+  assetId: text('asset_id').notNull().references(() => v2Assets.id),
+}, table => [primaryKey({columns:[table.publicationId,table.assetId]}),index('v2_publication_assets_asset_id_idx').on(table.assetId)]);
+
+export const v2Sources = sqliteTable('v2_sources', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  provider: text('provider').notNull(),
+  externalId: text('external_id').notNull(),
+  canonicalUrl: text('canonical_url').notNull(),
+  caption: text('caption').notNull().default(''),
+  status: text('status').notNull().default('captured'),
+  metadataJson: text('metadata_json').notNull().default('{}'),
+  version: integer('version').notNull().default(1),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, table => [uniqueIndex('v2_sources_shop_id_provider_external_id_unique').on(table.shopId,table.provider,table.externalId),index('v2_sources_shop_id_created_at_idx').on(table.shopId,table.createdAt)]);
+
+export const v2SourceAssets = sqliteTable('v2_source_assets', {
+  sourceId: text('source_id').notNull().references(() => v2Sources.id),
+  assetId: text('asset_id').notNull().references(() => v2Assets.id),
+  position: integer('position').notNull(),
+}, table => [primaryKey({columns:[table.sourceId,table.assetId]})]);
+
+export const v2Jobs = sqliteTable('v2_jobs', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  kind: text('kind').notNull(),
+  status: text('status').notNull().default('queued'),
+  stage: text('stage').notNull().default('collect'),
+  requestId: text('request_id').notNull(),
+  inputJson: text('input_json').notNull().default('{}'),
+  progressJson: text('progress_json').notNull().default('{}'),
+  leaseTokenHash: text('lease_token_hash'),
+  leaseExpiresAt: integer('lease_expires_at'),
+  attempts: integer('attempts').notNull().default(0),
+  errorCode: text('error_code'),
+  errorMessage: text('error_message'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, table => [uniqueIndex('v2_jobs_shop_id_request_id_unique').on(table.shopId,table.requestId),index('v2_jobs_status_created_at_idx').on(table.status,table.createdAt),index('v2_jobs_shop_id_created_at_idx').on(table.shopId,table.createdAt)]);
+
+export const v2Captures = sqliteTable('v2_captures', {
+  id: text('id').primaryKey(),
+  sourceId: text('source_id').notNull().references(() => v2Sources.id),
+  jobId: text('job_id').notNull().references(() => v2Jobs.id),
+  contentHash: text('content_hash').notNull(),
+  metadataJson: text('metadata_json').notNull().default('{}'),
+  createdAt: text('created_at').notNull(),
+}, table => [uniqueIndex('v2_captures_source_id_job_id_content_hash_unique').on(table.sourceId,table.jobId,table.contentHash)]);
+
+export const v2JobStages = sqliteTable('v2_job_stages', {
+  id: text('id').primaryKey(),
+  jobId: text('job_id').notNull().references(() => v2Jobs.id),
+  stageKey: text('stage_key').notNull(),
+  sourceId: text('source_id').references(() => v2Sources.id),
+  stage: text('stage').notNull(),
+  status: text('status').notNull(),
+  outputJson: text('output_json').notNull().default('{}'),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  updatedAt: text('updated_at').notNull(),
+}, table => [uniqueIndex('v2_job_stages_job_id_stage_key_unique').on(table.jobId,table.stageKey)]);
+
+export const v2Events = sqliteTable('v2_events', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  jobId: text('job_id').references(() => v2Jobs.id),
+  type: text('type').notNull(),
+  payloadJson: text('payload_json').notNull().default('{}'),
+  createdAt: text('created_at').notNull(),
+}, table => [index('v2_events_shop_id_created_at_idx').on(table.shopId,table.createdAt),index('v2_events_job_id_created_at_idx').on(table.jobId,table.createdAt)]);
+
+export const v2MetricEvents = sqliteTable('v2_metric_events', {
+  id: text('id').primaryKey(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  productId: text('product_id'),
+  publicationId: text('publication_id').notNull().references(() => v2Publications.id),
+  type: text('type').notNull(),
+  sessionHash: text('session_hash').notNull(),
+  createdAt: text('created_at').notNull(),
+}, table => [index('v2_metric_events_shop_id_created_at_type_idx').on(table.shopId,table.createdAt,table.type)]);
+
+export const v2Invitations = sqliteTable('v2_invitations', {
+  id: text('id').primaryKey(),
+  requestId: text('request_id').notNull(),
+  inputHash: text('input_hash').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  shopId: text('shop_id').notNull().references(() => v2Shops.id),
+  email: text('email').notNull(),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+  consumedAt: integer('consumed_at'),
+  consumedBy: text('consumed_by').references(() => v2Accounts.id),
+  revokedAt: integer('revoked_at'),
+}, table => [uniqueIndex('v2_invitations_request_id_unique').on(table.requestId),uniqueIndex('v2_invitations_token_hash_unique').on(table.tokenHash),index('v2_invitations_shop_id_email_idx').on(table.shopId,table.email)]);
+
+export const v2WorkerState = sqliteTable('v2_worker_state', {
+  id: text('id').primaryKey(),
+  heartbeat: integer('heartbeat').notNull(),
+  capabilitiesJson: text('capabilities_json').notNull().default('{}'),
+});

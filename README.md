@@ -1,6 +1,12 @@
 # rd.ai.studio — catalogue backend and fixed storefronts
 
-**Current rebuild scope:** Instagram-to-website conversion, a seller workspace for uploading/editing photos and videos, and a website appearance editor. See [the current rebuild plan](docs/INSTAGRAM_TO_WEBSITE_PLAN.md) and [user stories](docs/USER_STORIES.md). Model-image generation and virtual try-on are outside this release; generation sections below document historical implementation, not the current roadmap.
+## Current v2 application
+
+The fresh backend-first rebuild is implemented under [`v2/`](v2/README.md): a mobile seller workspace for photos, videos and saved Instagram sources; product galleries and collections; a website appearance editor; and explicitly published shopper catalogues with WhatsApp enquiries. See the **[v2 setup and operating guide](v2/README.md)** for delivered features, local development, tests, video processing, hosted routes and existing-owner migration.
+
+Run `npm run v2:dev` and open `http://localhost:4192/v2/seller`. Hosted v2 uses `/v2/seller`, `/v2/s/SHOP-SLUG` and `/api/v2/`, with isolated `v2_` tables and private media keys alongside the retained v1 application. Draft edits remain private until the seller publishes. A valid WhatsApp number and ready product photo covers are required for publication.
+
+Instagram imports save original sources; sellers create products from them. Semantic AI grouping, model-image generation and virtual try-on are outside v2. The [rebuild plan](docs/INSTAGRAM_TO_WEBSITE_PLAN.md) and [user stories](docs/USER_STORIES.md) provide design context. The remainder of this README documents retained v1 and earlier operator workflows; use the v2 guide for the rebuilt application.
 
 One canonical catalogue backend, with a fixed mobile-first seller workspace and shopper storefront. Shops, captured posts, source links, photos and videos are saved before they are presented through a shop link. Instagram is an optional intake source, not a website generator.
 
