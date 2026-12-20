@@ -1,0 +1,1 @@
+ALTER TABLE `v2_product_media` ADD `alt_text` text DEFAULT '' NOT NULL;

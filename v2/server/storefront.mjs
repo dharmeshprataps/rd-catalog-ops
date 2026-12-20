@@ -5,15 +5,16 @@ import {themeView,positiveVersion,objectKeys} from './theme.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementsView} from './measurements.mjs';
 import {isShopAddress} from '../shared/shop-address.mjs';
+import {galleryMediaView} from './photo-descriptions.mjs';
 
 export const shopView=row=>({id:row.id,slug:row.slug,name:row.name,instagramHandle:row.instagram_handle,whatsappNumber:row.whatsapp_number,description:row.description,logoAssetId:row.logo_asset_id,heroAssetId:row.hero_asset_id,draftVersion:row.draft_version,publishedRevisionId:row.published_revision_id,createdAt:row.created_at,updatedAt:row.updated_at});
 const parseArray=value=>{try{const result=JSON.parse(value);return Array.isArray(result)?result:[];}catch{return[];}};
 export function productView(row,assets=[],{published=false}={}){
- const media=assets.filter(asset=>asset.product_id===row.id&&(!published||asset.validation_status==='ready')).map(asset=>({...assetView(asset),position:asset.position}));
+ const media=assets.filter(asset=>asset.product_id===row.id&&(!published||asset.validation_status==='ready')).map(asset=>galleryMediaView({...assetView(asset),position:asset.position,altText:asset.alt_text}));
  return{id:row.id,title:row.title,description:row.description,priceMinor:row.price_on_request?null:row.price_minor,currency:row.currency,priceOnRequest:Boolean(row.price_on_request),sizes:parseArray(row.sizes_json),colour:row.colour,fabric:row.fabric,work:row.work,availability:row.availability,status:row.status,sortOrder:row.sort_order,version:row.version,coverAssetId:row.cover_asset_id,reelUrls:parseArray(row.reel_urls_json),measurements:measurementsView(row.measurements_json),media,createdAt:row.created_at,updatedAt:row.updated_at};
 }
 export async function readProducts(env,shopId,{published=false}={}){
- const [rows,assets]=await Promise.all([all(env,`SELECT p.*,m.data_json AS measurements_json FROM v2_products p LEFT JOIN v2_product_measurements m ON m.product_id=p.id WHERE p.shop_id=?${published?" AND p.status='active'":''} ORDER BY p.sort_order,p.created_at,p.id LIMIT 501`,shopId),all(env,'SELECT a.*,m.product_id,m.position FROM v2_product_media m JOIN v2_products p ON p.id=m.product_id JOIN v2_assets a ON a.id=m.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? ORDER BY m.position,a.id',shopId)]);
+ const [rows,assets]=await Promise.all([all(env,`SELECT p.*,m.data_json AS measurements_json FROM v2_products p LEFT JOIN v2_product_measurements m ON m.product_id=p.id WHERE p.shop_id=?${published?" AND p.status='active'":''} ORDER BY p.sort_order,p.created_at,p.id LIMIT 501`,shopId),all(env,'SELECT a.*,m.product_id,m.position,m.alt_text FROM v2_product_media m JOIN v2_products p ON p.id=m.product_id JOIN v2_assets a ON a.id=m.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? ORDER BY m.position,a.id',shopId)]);
  if(rows.length>500)fail(429,'This shop has reached its 500-product allowance.','product_limit');return rows.map(row=>productView(row,assets,{published}));
 }
 export async function readCollections(env,shopId,{allowedProductIds=null}={}){
@@ -53,7 +54,7 @@ export async function publishSnapshot(env,user,shop,data,{restore=false}={}){
     shop.id,JSON.stringify(snapshot.products.map(product=>product.id)));
   if(aliases.length) snapshot.legacyProductIds=Object.fromEntries(aliases.map(row=>[row.sample_id,row.product_id]));
  }
- for(const product of snapshot.products)product.measurements=measurementsView(product.measurements);
+ for(const product of snapshot.products){product.measurements=measurementsView(product.measurements);product.media=product.media.map(galleryMediaView);}
  const assetIds=snapshotAssetIds(snapshot);
  if(assetIds.length){const ready=await first(env,"SELECT COUNT(*) AS count FROM v2_assets WHERE shop_id=? AND validation_status='ready' AND id IN(SELECT value FROM json_each(?))",shop.id,JSON.stringify(assetIds));if(ready.count!==assetIds.length)fail(409,'Some selected media became unavailable. Refresh before publishing.','media_changed');}
  const latest=await first(env,'SELECT MAX(revision) AS revision FROM v2_publications WHERE shop_id=?',shop.id),revision=(latest?.revision||0)+1,id=uuid(),stamp=nowIso(),token=uuid();
@@ -80,7 +81,7 @@ export async function handleStorefront(request,env,slug){
  let snapshot;try{snapshot=JSON.parse(row.snapshot_json);}catch{fail(503,'This catalogue is temporarily unavailable.','invalid_publication');}
  // Readiness withdrawal is immediate even when an older publication references an asset.
  const ids=snapshotAssetIds(snapshot),files=await all(env,"SELECT a.* FROM v2_assets a JOIN v2_publication_assets p ON p.asset_id=a.id WHERE p.publication_id=? AND a.shop_id=? AND a.validation_status='ready' AND a.id IN(SELECT value FROM json_each(?))",row.publication_id,row.shop_id,JSON.stringify(ids)),assets=new Map(files.map(asset=>[asset.id,asset])),ready=new Set(assets.keys());
- for(const product of snapshot.products){product.measurements=measurementsView(product.measurements);product.media=product.media.filter(asset=>ready.has(asset.id));if(!product.media.some(asset=>asset.id===product.coverAssetId))product.coverAssetId=null;}
+ for(const product of snapshot.products){product.measurements=measurementsView(product.measurements);product.media=product.media.filter(asset=>ready.has(asset.id)).map(galleryMediaView);if(!product.media.some(asset=>asset.id===product.coverAssetId))product.coverAssetId=null;}
  for(const type of ['logo','hero'])if(snapshot.shop[type]&&!ready.has(snapshot.shop[type].id))snapshot.shop[type]=null;
  // Collection links come only from this publication, including on rollback. Never
  // borrow unpublished product/status edits to decide which live edit can be shared.

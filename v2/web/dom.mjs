@@ -33,4 +33,6 @@ export function emptyState(title, copy, action = '') { return `<div class="empty
 export function mediaTile(asset, extra = '') { const src = assetUrl(asset); if (asset?.kind === 'video' && asset.validationStatus === 'pending')
     return `<div class="media-visual"><span class="image-unavailable">${icon('play')}<span>Video processing</span></span>${extra}</div>`; return `<div class="media-visual ${asset?.kind === 'video' ? 'is-video' : ''}">${src ? (asset.kind === 'video' ? `<video src="${escape(src)}" preload="metadata" muted playsinline></video><span class="play-mark">${icon('play')}</span>` : `<img src="${escape(src)}" alt="Original garment photo" loading="lazy">`) : `<span class="image-unavailable">${icon('image')}<span>Image unavailable</span></span>`}${extra}</div>`; }
 export function enableImageFallback(root) { for (const image of $$('img', root))
-    image.addEventListener('error', () => { const box = document.createElement('span'); box.className = 'image-unavailable'; box.innerHTML = `${icon('image')}<span>Image unavailable</span>`; image.replaceWith(box); }, { once: true }); }
+    image.addEventListener('error', () => { const box = document.createElement('span'); box.className = 'image-unavailable'; box.innerHTML = `${icon('image')}<span>Image unavailable</span>`;
+        if (image.hasAttribute('data-gallery-photo') && image.alt) box.lastElementChild.textContent = 'Image unavailable. ' + image.alt;
+        image.replaceWith(box); }, { once: true }); }

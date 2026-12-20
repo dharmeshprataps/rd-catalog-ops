@@ -92,6 +92,13 @@
       "when": 1797774457185,
       "tag": "0012_special_killmonger",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797785059311,
+      "tag": "0013_product_photo_alt_text",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,21 @@ const PALETTES = { rose: { bg: '#faf5f2', ink: '#322828', accent: '#744846', sof
 export function productPhotos(product) { return (product.media || product.photos || []).filter(m => m.kind === 'photo' && assetUrl(m)); }
 export function productVideos(product) { return (product.media || []).filter(m => m.kind === 'video' && m.validationStatus === 'ready' && assetUrl(m)); }
 export function coverOf(product) { const photos = productPhotos(product); return photos.find(m => m.id === product.coverAssetId) || photos[0] || null; }
+function photoDescription(photo) {
+    return typeof photo?.altText === 'string' ? photo.altText.trim() : '';
+}
+function galleryPhotoAlt(product, photos, index) {
+    return photoDescription(photos[index]) || `${product.title} · photo ${index + 1} of ${photos.length}`;
+}
+function galleryThumbnails(photos) {
+    if (photos.length < 2) return '';
+    const buttons = photos.map((photo, index) => {
+        const description = photoDescription(photo);
+        const label = `View photo ${index + 1} of ${photos.length}${description ? ': ' + description : ''}`;
+        return `<button type="button" data-photo="${index}" aria-label="${escape(label)}" aria-pressed="${index === 0}" class="${index === 0 ? 'selected' : ''}"><img src="${escape(assetUrl(photo))}" alt=""></button>`;
+    });
+    return `<div class="sf-thumbnails" role="group" aria-label="Product photos">${buttons.join('')}</div>`;
+}
 function price(product) { return product.priceOnRequest || product.priceMinor === null || product.priceMinor === undefined ? 'Price on request' : money(product.priceMinor, product.currency); }
 function whatsapp(shop, product, purpose = 'enquiry') {
     const number = String(shop.whatsappNumber || '').replace(/\D/g, '');
@@ -17,7 +32,7 @@ function whatsapp(shop, product, purpose = 'enquiry') {
     return `https://wa.me/${number}?text=${encodeURIComponent(message)}`;
 }
 function defaultTheme() { return { layout: 'boutique', palette: 'rose', font: 'serif', gridColumns: 2, imageFit: 'contain', imageAspect: 'portrait', headline: 'A collection worth discovering', subheading: 'Explore the pieces, find your favourite, and speak to us directly.', featuredProductIds: [], sections: [{ id: 'hero', enabled: true }, { id: 'featured', enabled: false }, { id: 'collections', enabled: true }, { id: 'products', enabled: true }, { id: 'reels', enabled: false }, { id: 'about', enabled: true }] }; }
-function productCard(product, theme) { const cover = coverOf(product), src = assetUrl(cover); return `<article class="sf-product" data-product="${escape(product.id)}"><button class="sf-cover" type="button" data-open-product="${escape(product.id)}" aria-label="View ${escape(product.title)}">${src ? `<img src="${escape(src)}" alt="${escape(product.title)}" loading="lazy">` : `<span class="image-unavailable">${icon('image')}<span>Image unavailable</span></span>`}${productVideos(product).length ? `<span class="sf-video-label">${icon('play')} Video</span>` : ''}</button><div class="sf-product-copy"><p class="sf-product-type">${escape(product.colour || product.fabric || 'THE COLLECTION')}</p><button class="sf-product-title" data-open-product="${escape(product.id)}">${escape(product.title)}</button><p class="sf-price">${escape(price(product))}</p></div></article>`; }
+function productCard(product, theme) { const cover = coverOf(product), src = assetUrl(cover); return `<article class="sf-product" data-product="${escape(product.id)}"><button class="sf-cover" type="button" data-open-product="${escape(product.id)}" aria-label="View ${escape(product.title)}">${src ? `<img src="${escape(src)}" alt="${escape(photoDescription(cover) || product.title)}" loading="lazy">` : `<span class="image-unavailable">${icon('image')}<span>Image unavailable</span></span>`}${productVideos(product).length ? `<span class="sf-video-label">${icon('play')} Video</span>` : ''}</button><div class="sf-product-copy"><p class="sf-product-type">${escape(product.colour || product.fabric || 'THE COLLECTION')}</p><button class="sf-product-title" data-open-product="${escape(product.id)}">${escape(product.title)}</button><p class="sf-price">${escape(price(product))}</p></div></article>`; }
 export function renderStorefront(container, snapshot, { preview = false, onEvent } = {}) {
     renderCleanups.get(container)?.();
     const shop = snapshot.shop || {}, theme = { ...defaultTheme(), ...(snapshot.theme || {}) }, products = (snapshot.products || []).filter(p => p.status !== 'archived' && (preview || p.status !== 'draft')), palette = PALETTES[theme.palette] || PALETTES.rose;
@@ -131,14 +146,14 @@ function openProduct(product, shop, theme, { preview = false, onEvent, onClose, 
     dialog.id = 'v2-product-dialog';
     dialog.className = 'sf-product-dialog';
     const photos = productPhotos(product), videos = productVideos(product), contact = whatsapp(shop, product), measurementContact = whatsapp(shop, product, 'measurements');
-    let index = 0, disposed = false, sharing = false, closeManualCopy = null;
+    let disposed = false, sharing = false, closeManualCopy = null;
     const reelUrls = (product.reelUrls || product.sources?.map(s => s.url) || []).map(url => safeUrl(url)).filter(url => { try {
         return ['www.instagram.com', 'instagram.com'].includes(new URL(url).hostname);
     }
     catch {
         return false;
     } });
-    dialog.innerHTML = `<button class="dialog-close" aria-label="Close product">${icon('close')}</button><div class="sf-product-detail"><div class="sf-detail-gallery"><div class="sf-detail-main">${photos.length ? `<img src="${escape(assetUrl(photos[0]))}" alt="${escape(product.title)}">` : '<span class="image-unavailable">Image unavailable</span>'}</div>${photos.length > 1 ? `<div class="sf-thumbnails">${photos.map((p, i) => `<button type="button" data-photo="${i}" aria-label="View photo ${i + 1}" class="${!i ? 'selected' : ''}"><img src="${escape(assetUrl(p))}" alt=""></button>`).join('')}</div>` : ''}${videos.map(v => `<video controls preload="none" playsinline src="${escape(assetUrl(v))}" aria-label="${escape(product.title)} video"></video>`).join('')}</div><div class="sf-detail-copy"><p class="sf-eyebrow">${escape(shop.name)}</p><h1 id="v2-product-title">${escape(product.title)}</h1><p class="sf-detail-price">${escape(price(product))}</p>${product.description ? `<p class="sf-description">${escape(product.description)}</p>` : ''}<dl>${[['Colour', product.colour], ['Fabric', product.fabric], ['Work', product.work], ['Sizes', (product.sizes || []).join(' · ')], ['Availability', product.availability]].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('')}</dl>${customerMeasurements(product, { askUrl: measurementContact })}${contact ? `<a class="sf-button full" href="${escape(contact)}" target="_blank" rel="noopener noreferrer" data-detail-whatsapp>Enquire on WhatsApp ${icon('external')}</a>` : '<p class="muted">Contact details will be available soon.</p>'}${preview ? '' : '<div class="form-pair"><button type="button" class="button secondary" data-share-product>Share product</button><button type="button" class="button secondary" data-copy-product>Copy link</button></div><p class="helper" data-share-status role="status" aria-live="polite" hidden></p>'}${reelUrls.map(url => `<a class="sf-original" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View original Instagram post ${icon('external')}</a>`).join('')}<p class="sf-direct-note">A direct conversation with the seller. No checkout required.</p></div></div>`;
+    dialog.innerHTML = `<button class="dialog-close" aria-label="Close product">${icon('close')}</button><div class="sf-product-detail"><div class="sf-detail-gallery"><div class="sf-detail-main">${photos.length ? `<img data-gallery-photo src="${escape(assetUrl(photos[0]))}" alt="${escape(galleryPhotoAlt(product, photos, 0))}">` : '<span class="image-unavailable">Image unavailable</span>'}</div>${galleryThumbnails(photos)}${videos.map(v => `<video controls preload="none" playsinline src="${escape(assetUrl(v))}" aria-label="${escape(product.title)} video"></video>`).join('')}</div><div class="sf-detail-copy"><p class="sf-eyebrow">${escape(shop.name)}</p><h1 id="v2-product-title">${escape(product.title)}</h1><p class="sf-detail-price">${escape(price(product))}</p>${product.description ? `<p class="sf-description">${escape(product.description)}</p>` : ''}<dl>${[['Colour', product.colour], ['Fabric', product.fabric], ['Work', product.work], ['Sizes', (product.sizes || []).join(' · ')], ['Availability', product.availability]].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('')}</dl>${customerMeasurements(product, { askUrl: measurementContact })}${contact ? `<a class="sf-button full" href="${escape(contact)}" target="_blank" rel="noopener noreferrer" data-detail-whatsapp>Enquire on WhatsApp ${icon('external')}</a>` : '<p class="muted">Contact details will be available soon.</p>'}${preview ? '' : '<div class="form-pair"><button type="button" class="button secondary" data-share-product>Share product</button><button type="button" class="button secondary" data-copy-product>Copy link</button></div><p class="helper" data-share-status role="status" aria-live="polite" hidden></p>'}${reelUrls.map(url => `<a class="sf-original" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View original Instagram post ${icon('external')}</a>`).join('')}<p class="sf-direct-note">A direct conversation with the seller. No checkout required.</p></div></div>`;
     dialog.setAttribute('aria-labelledby', 'v2-product-title');
     document.body.append(dialog);
     enableImageFallback(dialog);
@@ -160,9 +175,18 @@ function openProduct(product, shop, theme, { preview = false, onEvent, onClose, 
     $('.dialog-close', dialog).onclick = requestClose;
     dialog.addEventListener('click', e => { if (e.target === dialog)
         requestClose(); const b = e.target.closest('[data-photo]'); if (b) {
-        index = Number(b.dataset.photo);
-        $('.sf-detail-main img', dialog).src = assetUrl(photos[index]);
-        $$('[data-photo]', dialog).forEach(t => t.classList.toggle('selected', t === b));
+        const index = Number(b.dataset.photo), gallery = $('.sf-detail-main', dialog);
+        if (!photos[index]) return;
+        const image = document.createElement('img');
+        image.dataset.galleryPhoto = '';
+        image.alt = galleryPhotoAlt(product, photos, index);
+        gallery.replaceChildren(image);
+        enableImageFallback(gallery);
+        image.src = assetUrl(photos[index]);
+        for (const thumb of $$('[data-photo]', dialog)) {
+            thumb.classList.toggle('selected', thumb === b);
+            thumb.setAttribute('aria-pressed', String(thumb === b));
+        }
     } if (e.target.closest('[data-detail-whatsapp],[data-ask-measurements]') && !preview)
         onEvent?.('whatsapp_click', product.id); });
     dialog.addEventListener('cancel', event => { event.preventDefault(); requestClose(); });

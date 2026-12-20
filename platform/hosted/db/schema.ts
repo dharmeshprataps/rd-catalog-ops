@@ -234,6 +234,7 @@ export const v2ProductMedia = sqliteTable('v2_product_media', {
   productId: text('product_id').notNull().references(() => v2Products.id),
   assetId: text('asset_id').notNull().references(() => v2Assets.id),
   position: integer('position').notNull(),
+  altText: text('alt_text').notNull().default(''),
 }, table => [primaryKey({columns:[table.productId,table.assetId]}),index('v2_product_media_asset_id_idx').on(table.assetId)]);
 
 export const v2Collections = sqliteTable('v2_collections', {

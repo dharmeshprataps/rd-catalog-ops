@@ -125,6 +125,7 @@ CREATE TABLE `v2_product_media` (
   `product_id` text NOT NULL REFERENCES `v2_products`(`id`),
   `asset_id` text NOT NULL REFERENCES `v2_assets`(`id`),
   `position` integer NOT NULL,
+  `alt_text` text DEFAULT '' NOT NULL,
   PRIMARY KEY(`product_id`,`asset_id`)
 );
 

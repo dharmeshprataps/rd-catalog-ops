@@ -7,6 +7,7 @@ import {isShopAddress,SHOP_ADDRESS_MAX} from '../shared/shop-address.mjs';
 import {shopView,productView,readProducts,readCollections,draftSnapshot,publishSnapshot} from './storefront.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementData,defaultMeasurements} from './measurements.mjs';
+import {photoDescription,photoDescriptionView} from './photo-descriptions.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
@@ -18,13 +19,21 @@ function mutation(env,user,shop,condition='1=1',values=[]){
 }
 async function finish(env,operation,statements){let result;try{result=await env.DB.batch([operation.claim,...statements]);}catch(error){if(/unique constraint|constraint failed/i.test(String(error?.message)))fail(409,'That address is already in use, or this content changed. Please refresh.','version_conflict');throw error;}if(Number(result[0]?.meta?.changes)!==1)fail(409,'This content changed. Refresh before saving.','version_conflict');}
 function reelUrls(value){if(!Array.isArray(value)||value.length>12)fail(400,'Use at most twelve original Instagram links.','invalid_reels');const result=value.map(input=>{try{const url=new URL(input);if(url.protocol!=='https:'||!['instagram.com','www.instagram.com'].includes(url.hostname)||url.port||url.username||url.password||!/^\/(p|reel|tv)\/[A-Za-z0-9_-]{5,100}\/?$/.test(url.pathname))throw Error();return`https://www.instagram.com${url.pathname.replace(/\/$/,'')}/`;}catch{fail(400,'Use an original Instagram post or Reel link.','invalid_reels');}});if(new Set(result).size!==result.length)fail(400,'Remove duplicate Instagram links.','invalid_reels');return result;}
-async function validateGallery(env,shopId,value,cover){
- if(!Array.isArray(value)||value.length>36)fail(400,'Use at most 36 photos and videos per product.','invalid_gallery');const ids=value.map((entry,index)=>{objectKeys(entry,['assetId','position']);if(!UUID.test(entry.assetId||'')||entry.position!==undefined&&(!Number.isSafeInteger(entry.position)||entry.position<0))fail(400,'Use saved gallery media.','invalid_gallery');return entry.assetId;});uuidList(ids,36);
+async function validateGallery(env,shopId,value,cover,retained=[]){
+ if(!Array.isArray(value)||value.length>36)fail(400,'Use at most 36 photos and videos per product.','invalid_gallery');const ids=value.map((entry,index)=>{objectKeys(entry,['assetId','position','altText']);if(!UUID.test(entry.assetId||'')||entry.position!==undefined&&(!Number.isSafeInteger(entry.position)||entry.position<0))fail(400,'Use saved gallery media.','invalid_gallery');return entry.assetId;});uuidList(ids,36);
  const rows=ids.length?await all(env,"SELECT * FROM v2_assets WHERE shop_id=? AND validation_status IN ('ready','pending') AND id IN(SELECT value FROM json_each(?))",shopId,JSON.stringify(ids)):[];
  if(rows.length!==ids.length)fail(400,'Use media uploaded to this shop.','foreign_media');if(rows.filter(row=>row.kind==='photo').length>24||rows.filter(row=>row.kind==='video').length>12)fail(400,'Use at most 24 photos and twelve videos per product.','invalid_gallery');
  const actualCover=cover===undefined?rows.find(row=>row.kind==='photo')?.id||null:cover;
  if(actualCover!==null&&(!UUID.test(actualCover||'')||!rows.some(row=>row.id===actualCover&&row.kind==='photo'&&row.validation_status==='ready')))fail(400,'Choose a ready gallery photo as the cover.','invalid_cover');
- return{ids,cover:actualCover};
+ const assets=new Map(rows.map(row=>[row.id,row])),previous=new Map(retained.map(row=>[row.asset_id,row.alt_text]));
+ const altTexts=value.map(entry=>{
+  if(Object.hasOwn(entry,'altText')){
+   if(assets.get(entry.assetId).kind!=='photo')fail(400,'Only photos can have a gallery description.','invalid_photo_description');
+   return photoDescription(entry.altText);
+  }
+  return assets.get(entry.assetId).kind==='photo'?photoDescriptionView(previous.get(entry.assetId)):'';
+ });
+ return{ids,cover:actualCover,altTexts};
 }
 function assetCondition(ids,shopId){return{sql:"(SELECT COUNT(*) FROM v2_assets WHERE shop_id=? AND validation_status IN ('ready','pending') AND id IN(SELECT value FROM json_each(?)))=?",values:[shopId,JSON.stringify(ids),ids.length]};}
 async function productData(env,shop,data,existing){
@@ -35,9 +44,10 @@ async function productData(env,shop,data,existing){
  if(raw.priceMinor!==null)int(raw.priceMinor,'price',0,100000000);if(typeof raw.priceOnRequest!=='boolean'||raw.currency!=='INR'||!raw.priceOnRequest&&raw.priceMinor===null)fail(400,'Choose a price or price on request.','invalid_price');
  if(!Array.isArray(raw.sizes)||raw.sizes.length>30)fail(400,'Use a short list of available sizes.','invalid_sizes');raw.sizes=raw.sizes.map(size=>plain(size,'size',40,{empty:false}));if(new Set(raw.sizes).size!==raw.sizes.length)fail(400,'Remove duplicate sizes.','invalid_sizes');
  if(!['draft','active','archived'].includes(raw.status))fail(400,'Choose draft, active or archived.','invalid_status');int(raw.sortOrder,'product order');raw.reelUrls=reelUrls(raw.reelUrls);
- let media=data.media;if(media===undefined)media=existing?(await all(env,'SELECT asset_id FROM v2_product_media WHERE product_id=? ORDER BY position',existing.id)).map(row=>({assetId:row.asset_id})):[];
+ const retained=existing?await all(env,'SELECT m.asset_id,m.alt_text FROM v2_product_media m JOIN v2_products p ON p.id=m.product_id WHERE p.id=? AND p.shop_id=? ORDER BY m.position,m.asset_id',existing.id,shop.id):[];
+ let media=data.media;if(media===undefined)media=retained.map(row=>({assetId:row.asset_id}));
  const cover=Object.hasOwn(data,'coverAssetId')?data.coverAssetId:existing?.cover_asset_id;
- const gallery=await validateGallery(env,shop.id,media,cover),measurements=Object.hasOwn(data,'measurements')?measurementData(data.measurements):null;return{...raw,gallery,measurements};
+ const gallery=await validateGallery(env,shop.id,media,cover,retained),measurements=Object.hasOwn(data,'measurements')?measurementData(data.measurements):null;return{...raw,gallery,measurements};
 }
 function measurementStatement(env,shop,operation,productId,value){
  return env.DB.prepare(`INSERT INTO v2_product_measurements(product_id,data_json,updated_at) SELECT ?,?,? WHERE ${FENCE} AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=?) ON CONFLICT(product_id) DO UPDATE SET data_json=excluded.data_json,updated_at=excluded.updated_at WHERE ${FENCE} AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=?)`).bind(productId,JSON.stringify(value),operation.stamp,...operation.args,productId,shop.id,...operation.args,productId,shop.id);
@@ -46,14 +56,14 @@ export async function createProduct(env,user,shopId,data){
  const shop=await requireMembership(env,user.id,shopId),value=await productData(env,shop,data,null),id=uuid();
  const available=assetCondition(value.gallery.ids,shop.id),op=mutation(env,user,shop,`${available.sql} AND (SELECT COUNT(*) FROM v2_products WHERE shop_id=?)<500`,[...available.values,shop.id]);
  const statement=env.DB.prepare(`INSERT INTO v2_products(id,shop_id,title,description,price_minor,currency,price_on_request,sizes_json,colour,fabric,work,availability,status,sort_order,version,cover_asset_id,reel_urls_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,? WHERE ${FENCE}`).bind(id,shop.id,value.title,value.description,value.priceMinor,value.currency,value.priceOnRequest?1:0,JSON.stringify(value.sizes),value.colour,value.fabric,value.work,value.availability,value.status,value.sortOrder,value.gallery.cover,JSON.stringify(value.reelUrls),op.stamp,op.stamp,...op.args);
- const links=value.gallery.ids.map((assetId,index)=>env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position) SELECT ?,?,? WHERE ${FENCE}`).bind(id,assetId,index,...op.args));
+ const links=value.gallery.ids.map((assetId,index)=>env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position,alt_text) SELECT ?,?,?,? WHERE ${FENCE}`).bind(id,assetId,index,value.gallery.altTexts[index],...op.args));
  await finish(env,op,[statement,...links,measurementStatement(env,shop,op,id,value.measurements??defaultMeasurements())]);return{product:(await readProducts(env,shop.id)).find(product=>product.id===id),draftVersion:shop.draft_version+1};
 }
 async function updateProduct(env,user,shop,id,data){
  const existing=await first(env,'SELECT * FROM v2_products WHERE id=? AND shop_id=?',id,shop.id);if(!existing)fail(404,'Product not found.','product_not_found');positiveVersion(data.expectedVersion);if(existing.version!==data.expectedVersion)fail(409,'This product changed. Refresh before saving.','version_conflict');
  const value=await productData(env,shop,data,existing),available=assetCondition(value.gallery.ids,shop.id),op=mutation(env,user,shop,`${available.sql} AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=? AND version=?)`,[...available.values,id,shop.id,existing.version]);
  const statement=env.DB.prepare(`UPDATE v2_products SET title=?,description=?,price_minor=?,currency=?,price_on_request=?,sizes_json=?,colour=?,fabric=?,work=?,availability=?,status=?,sort_order=?,cover_asset_id=?,reel_urls_json=?,version=version+1,updated_at=? WHERE id=? AND shop_id=? AND ${FENCE}`).bind(value.title,value.description,value.priceMinor,value.currency,value.priceOnRequest?1:0,JSON.stringify(value.sizes),value.colour,value.fabric,value.work,value.availability,value.status,value.sortOrder,value.gallery.cover,JSON.stringify(value.reelUrls),op.stamp,id,shop.id,...op.args);
- const links=[env.DB.prepare(`DELETE FROM v2_product_media WHERE product_id=? AND ${FENCE}`).bind(id,...op.args),...value.gallery.ids.map((assetId,index)=>env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position) SELECT ?,?,? WHERE ${FENCE}`).bind(id,assetId,index,...op.args))];
+ const links=[env.DB.prepare(`DELETE FROM v2_product_media WHERE product_id=? AND ${FENCE}`).bind(id,...op.args),...value.gallery.ids.map((assetId,index)=>env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position,alt_text) SELECT ?,?,?,? WHERE ${FENCE}`).bind(id,assetId,index,value.gallery.altTexts[index],...op.args))];
  await finish(env,op,[statement,...links,...(value.measurements?[measurementStatement(env,shop,op,id,value.measurements)]:[])]);return{product:(await readProducts(env,shop.id)).find(product=>product.id===id),draftVersion:shop.draft_version+1};
 }
 async function saveShop(env,user,shop,data){

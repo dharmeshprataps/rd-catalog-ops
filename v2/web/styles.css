@@ -76,3 +76,9 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 .upload-outcomes strong { font-size: .86rem; }
 .upload-outcomes [data-upload-state="failed"] span, .upload-outcomes [data-upload-state="invalid"] span { color: #813345; }
 [data-retry-uploads] { min-height: 44px; }
+/* Photo descriptions belong to the product's ordered gallery. */
+.editor-photo-description { margin: 12px; font-size: 12px; }
+.editor-photo-description textarea { font-size: 16px; min-height: 90px; line-height: 1.5; }
+.editor-photo-description small { text-align: right; margin-top: 4px; }
+@media (max-width: 650px) { .editor-gallery.has-photo-descriptions { grid-template-columns: 1fr; } }
+.product-details-dialog .saved-photo-description { margin: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }

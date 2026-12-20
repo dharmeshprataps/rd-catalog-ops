@@ -214,3 +214,23 @@ test('owner demotion immediately before the garment transaction cannot create a 
     assert.deepEqual(f.versions(), before);
     assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_jobs').get().n, 0);
 });
+
+test('the retained hosted handover defaults old photo inserts and a full replay preserves later per-photo seller descriptions', async t => {
+    const f = await setup(t);
+    await f.stage();
+    const finished = await f.finish();
+    assert.equal(finished.status, 200);
+    const {productId} = await finished.json(), product = (await readProducts(f.env, SHOP)).find(value => value.id === productId);
+    assert.equal(product.media.find(asset => asset.kind === 'photo').altText, '');
+    const media = product.media.map(asset => ({assetId: asset.id, ...(asset.kind === 'photo' ? {altText: 'Seller description after retained handover.'} : {})}));
+    const request = new Request(origin + `/api/v2/shops/${SHOP}/products/${productId}`, {method: 'PATCH', headers: {origin, 'content-type': 'application/json'}, body: JSON.stringify({expectedVersion: product.version, media})});
+    const edited = await handleCatalog(request, f.env, {id: OWNER}, SHOP, 'products/' + productId);
+    assert.equal(edited.status, 200);
+    const saved = (await edited.json()).product, before = f.versions();
+    await f.stage();
+    assert.equal((await (await f.finish()).json()).reused, true);
+    const after = (await readProducts(f.env, SHOP)).find(value => value.id === productId);
+    assert.deepEqual(after.media, saved.media);
+    assert.equal(after.media.find(asset => asset.kind === 'photo').altText, 'Seller description after retained handover.');
+    assert.deepEqual(f.versions(), before);
+});
