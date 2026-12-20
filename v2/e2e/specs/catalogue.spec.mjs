@@ -102,8 +102,8 @@ test('a viewer can browse the shop without editor controls or write access', asy
   const denied = await page.request.post('/api/v2/shops/' + owner.shop.id + '/products', {
     headers: {origin: catalogue.origin}, data: {title: 'Forbidden edit'}
   });
-  // Both role rejection and the legacy write-time version conflict deny this request.
-  expect([403, 409]).toContain(denied.status());
+  expect(denied.status()).toBe(403);
+  expect((await denied.json()).error.code).toBe('shop_edit_forbidden');
   const after = await (await page.request.get(shopPath + '/products')).json();
   expect(after.products).toEqual([]);
   expect(after).toEqual(before);

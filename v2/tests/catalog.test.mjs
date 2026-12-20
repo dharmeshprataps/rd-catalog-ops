@@ -38,7 +38,7 @@ test('stale shop fences and membership revocation cannot partially change a gall
  await assert.rejects(f.call('products/'+product.id,'PATCH',{expectedVersion:1,title:'Stale mutation',media:[{assetId:two.id}],coverAssetId:two.id}),error=>error.status===409);
  assert.equal(f.db.prepare('SELECT title FROM v2_products WHERE id=?').get(product.id).title,'One');assert.equal(f.db.prepare('SELECT asset_id FROM v2_product_media WHERE product_id=?').get(product.id).asset_id,one.id);
  f.env.DB.batch=async statements=>{f.db.prepare('DELETE FROM v2_memberships WHERE shop_id=? AND account_id=?').run(f.shop.id,f.user.id);return batch(statements);};
- await assert.rejects(f.call('products/'+product.id,'PATCH',{expectedVersion:1,title:'Revoked mutation'}),error=>error.status===409);assert.equal(f.db.prepare('SELECT title FROM v2_products WHERE id=?').get(product.id).title,'One');
+ await assert.rejects(f.call('products/'+product.id,'PATCH',{expectedVersion:1,title:'Revoked mutation'}),error=>error.status===404 && error.code==='shop_not_found');assert.equal(f.db.prepare('SELECT title FROM v2_products WHERE id=?').get(product.id).title,'One');
 });
 test('cross-origin mutations and arbitrary media links never become catalogue data',async t=>{
  const f=await context(t);

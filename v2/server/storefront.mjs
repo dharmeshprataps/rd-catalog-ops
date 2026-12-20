@@ -1,5 +1,6 @@
 /** A publication is an immutable, audience-safe rendering contract. */
 import {all,first,fail,json,uuid,sha256,nowIso} from './core.mjs';
+import {requireShopEditor,SHOP_EDITOR_EXISTS} from './auth.mjs';
 import {assetView} from './media.mjs';
 import {themeView,positiveVersion,objectKeys} from './theme.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
@@ -68,12 +69,15 @@ export async function publishSnapshot(env,user,shop,data,{restore=false}={}){
  const fence="EXISTS(SELECT 1 FROM v2_shops WHERE id=? AND mutation_token=?)";
  const mediaFence="(SELECT COUNT(*) FROM v2_assets WHERE shop_id=? AND validation_status='ready' AND id IN(SELECT value FROM json_each(?)))=?";
  const result=await env.DB.batch([
-  env.DB.prepare(`UPDATE v2_shops SET mutation_token=?,draft_version=draft_version+1,updated_at=? WHERE id=? AND draft_version=? AND EXISTS(SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN ('owner','editor')) AND ${mediaFence}`).bind(token,stamp,shop.id,shop.draft_version,shop.id,user.id,shop.id,JSON.stringify(assetIds),assetIds.length),
+  env.DB.prepare(`UPDATE v2_shops SET mutation_token=?,draft_version=draft_version+1,updated_at=? WHERE id=? AND draft_version=? AND ${SHOP_EDITOR_EXISTS} AND ${mediaFence}`).bind(token,stamp,shop.id,shop.draft_version,shop.id,user.id,shop.id,JSON.stringify(assetIds),assetIds.length),
   env.DB.prepare(`INSERT INTO v2_publications(id,shop_id,revision,snapshot_json,content_hash,published_by,created_at) SELECT ?,?,?,?,?,?,? WHERE ${fence}`).bind(id,shop.id,revision,encoded,digest,user.id,stamp,shop.id,token),
   env.DB.prepare(`INSERT INTO v2_publication_assets(publication_id,asset_id) SELECT ?,value FROM json_each(?) WHERE ${fence}`).bind(id,JSON.stringify(assetIds),shop.id,token),
   env.DB.prepare('UPDATE v2_shops SET published_revision_id=? WHERE id=? AND mutation_token=?').bind(id,shop.id,token),
  ]);
- if(Number(result[0]?.meta?.changes)!==1)fail(409,'Your shop or its media changed. Refresh before publishing.','version_conflict');
+ if(Number(result[0]?.meta?.changes)!==1){
+  await requireShopEditor(env,user.id,shop.id);
+  fail(409,'Your shop or its media changed. Refresh before publishing.','version_conflict');
+ }
  return{publication:{id,revision,publishedAt:stamp,productCount:snapshot.products.length,...(restoredFrom?{restoredFrom}:{})},shop:shopView(await first(env,'SELECT * FROM v2_shops WHERE id=?',shop.id))};
 }
 // Public content and event eligibility use the same exact current publication.

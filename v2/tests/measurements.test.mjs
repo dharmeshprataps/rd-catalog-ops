@@ -55,7 +55,7 @@ test('measurement reads and writes require the exact product/shop membership and
  const foreign=await f.api(`shops/${other.shop.id}/products`,{cookie:otherCookie,method:'POST',data:{title:'Other private garment',measurements:confirmed({notes:'Private other seller'})}});assert.equal(foreign.status,201);const otherProduct=(await foreign.json()).product;
  for(const method of ['GET','PATCH']){const r=await f.call('products/'+p.id,{cookie:otherCookie,method,...(method==='PATCH'?{data:{expectedVersion:p.version,measurements:defaultMeasurements()}}:{})});assert.equal(r.status,404);}
  assert.equal((await f.call('products/'+otherProduct.id,{method:'PATCH',data:{expectedVersion:1,measurements:confirmed()}})).status,404);assert.equal((await f.api(`shops/${f.shop.id}/products/${p.id}`)).status,401);
- f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=? AND account_id=?").run(f.shop.id,f.user.id);assert.equal((await f.call('products/'+p.id,{method:'PATCH',data:{expectedVersion:p.version,measurements:defaultMeasurements()}})).status,409);assert.deepEqual((await f.get(p.id)).measurements,confirmed());
+ f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=? AND account_id=?").run(f.shop.id,f.user.id);assert.equal((await f.call('products/'+p.id,{method:'PATCH',data:{expectedVersion:p.version,measurements:defaultMeasurements()}})).status,403);assert.deepEqual((await f.get(p.id)).measurements,confirmed());
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_product_measurements').get().n,2);
 });
 
@@ -65,7 +65,7 @@ test('stale versions, racing shop mutations and revoked membership cannot detach
  const batch=f.env.DB.batch;let once=false;f.env.DB.batch=async statements=>{if(!once){once=true;f.db.prepare("UPDATE v2_shops SET draft_version=draft_version+1,mutation_token='other-writer' WHERE id=?").run(f.shop.id);}return batch(statements);};
  assert.equal((await f.call('products/'+p.id,{method:'PATCH',data:{expectedVersion:saved.version,title:'Stale title',measurements:defaultMeasurements()}})).status,409);assert.equal((await f.get(p.id)).title,'Current seller title');assert.equal((await f.get(p.id)).measurements.notes,'Current seller facts');
  f.env.DB.batch=async statements=>{f.db.prepare('DELETE FROM v2_memberships WHERE shop_id=? AND account_id=?').run(f.shop.id,f.user.id);return batch(statements);};
- assert.equal((await f.call('products/'+p.id,{method:'PATCH',data:{expectedVersion:saved.version,measurements:defaultMeasurements()}})).status,409);const after=f.db.prepare('SELECT * FROM v2_product_measurements WHERE product_id=?').get(p.id);assert.notEqual(after.data_json,before.data_json);assert.equal(JSON.parse(after.data_json).notes,'Current seller facts');
+ assert.equal((await f.call('products/'+p.id,{method:'PATCH',data:{expectedVersion:saved.version,measurements:defaultMeasurements()}})).status,404);const after=f.db.prepare('SELECT * FROM v2_product_measurements WHERE product_id=?').get(p.id);assert.notEqual(after.data_json,before.data_json);assert.equal(JSON.parse(after.data_json).notes,'Current seller facts');
 });
 
 test('concurrent measurement edits have one complete winner and failed creation rolls back its sidecar',async t=>{

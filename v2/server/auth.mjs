@@ -88,11 +88,13 @@ export async function requireMembership(env,accountId,shopId){
 }
 // Bind the shop ID then the acting account ID at the mutation itself.
 export const SHOP_EDITOR_EXISTS = "EXISTS (SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN ('owner','editor'))";
-export async function requireShopEditor(env,accountId,shopId){
- const shop=await requireMembership(env,accountId,shopId);
+export function assertShopEditor(shop){
  if(!['owner','editor'].includes(shop.membership_role))
   fail(403,'An owner or editor is required to change this shop.','shop_edit_forbidden');
  return shop;
+}
+export async function requireShopEditor(env,accountId,shopId){
+ return assertShopEditor(await requireMembership(env,accountId,shopId));
 }
 async function sessionStatements(request,env,userId,now){
  const token=randomToken(),statements=[env.DB.prepare('DELETE FROM v2_sessions WHERE token_hash IN (SELECT token_hash FROM v2_sessions WHERE account_id=? ORDER BY created_at DESC,token_hash LIMIT -1 OFFSET 9)').bind(userId)];

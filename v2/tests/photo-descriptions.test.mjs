@@ -100,7 +100,7 @@ test('descriptions use the existing exact-shop membership and version fences, wi
   assert.deepEqual(f.state(), beforeForeign);
   f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=? AND account_id=?").run(f.shop.id, f.user.id);
   const readOnly = f.state(), denied = await f.call('products/' + initial.id, {method: 'PATCH', data: {expectedVersion: 1, media: [{assetId: photo.id, altText: 'Viewer write'}]}});
-  assert.equal(denied.status, 409);
+  assert.equal(denied.status, 403);
   assert.deepEqual(f.state(), readOnly);
   f.db.prepare("UPDATE v2_memberships SET role='editor' WHERE shop_id=? AND account_id=?").run(f.shop.id, f.user.id);
   const changes = await Promise.all(['First complete text', 'Second complete text'].map(altText => f.call('products/' + initial.id, {method: 'PATCH', data: {expectedVersion: 1, title: altText, media: [{assetId: photo.id, altText}]}})));
@@ -127,7 +127,7 @@ test('a failed gallery batch or membership revocation rolls back descriptions to
     f.db.prepare('DELETE FROM v2_memberships WHERE shop_id=? AND account_id=?').run(f.shop.id, f.user.id);
     return batch(statements);
   };
-  assert.equal((await f.call('products/' + product.id, {method: 'PATCH', data: {expectedVersion: 1, media: [{assetId: one.id, altText: 'Revoked text'}]}})).status, 409);
+  assert.equal((await f.call('products/' + product.id, {method: 'PATCH', data: {expectedVersion: 1, media: [{assetId: one.id, altText: 'Revoked text'}]}})).status, 404);
   assert.equal(f.db.prepare('SELECT title,version FROM v2_products WHERE id=?').get(product.id).version, 1);
   assert.equal(f.db.prepare('SELECT alt_text FROM v2_product_media WHERE product_id=?').get(product.id).alt_text, 'Original text');
 });
