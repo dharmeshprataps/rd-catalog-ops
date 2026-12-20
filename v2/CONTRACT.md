@@ -17,7 +17,9 @@ Seller: `/v2`, `/v2/seller`, `/v2/seller/:slug`. Public shop: `/v2/s/:slug`. Sta
 
 Authentication: POST `/api/v2/auth/signup`, `/login`, `/logout`; GET `/api/v2/session`.
 
-Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.
+Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/readiness`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.
+
+Readiness is a read-only, membership-scoped projection of the saved draft. It uses the same predicate as publication and returns corrective actions, the checked draft version, publication permission and optional video counts. It is not a reservation or permission grant: publication still checks current versions, membership and media atomically. Readiness is never included in the customer snapshot.
 
 Public reads: `/api/v2/storefront/:slug`, `/api/v2/media/:assetId`. Public metrics accept a bounded event allowlist and never claim WhatsApp taps are sales.
 

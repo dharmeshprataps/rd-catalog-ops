@@ -9,6 +9,7 @@ The rebuilt application turns seller photos, videos and accessible Instagram pos
 - Photo and MP4 uploads to private storage, with byte validation, content hashes and provenance. Products, branding and collections can use only assets belonging to their shop.
 - Appearance settings saved in the backend: three layouts, four palettes, serif/sans typography, image fit and shape, grid density, logo/hero, headline, featured products and section visibility/order. Configuration cannot contain arbitrary code or CSS.
 - A private draft preview, explicit publication, immutable published history and restoration of an earlier publication. Preview and public pages use the same storefront renderer.
+- A backend-owned publication checklist with direct actions for missing contact details, ready products, titles/covers and branding. It shares the real publish predicate, explains optional video processing and keeps unpublished shop links focused on private preview.
 - Exact-product sharing: seller cards share the currently published product, while customer details offer Share product and Copy link. Native sharing falls back to clipboard or a selectable link. Product URLs survive refresh and browser Back/Forward; private preview does not expose sharing controls.
 - Basic seller insights for the last 30 days: visits, product opens, Reel plays and WhatsApp taps, plus catalogue/import health. A WhatsApp tap measures contact intent, not a sent message or sale.
 - An outbound Mac worker for accessible Instagram source collection and complete video validation. Saved sources survive interrupted collection and remain available for review.
@@ -38,6 +39,8 @@ Tests use isolated local SQLite and storage fixtures. They cover authentication,
 3. Confirm the product title and any known price, sizes, fabric, embellishment and availability. Unknown commercial details stay empty; price on request is supported. Choose a ready photo cover and mark the product ready for the website.
 4. Set the shop's WhatsApp number with country code. Adjust appearance and inspect the private preview.
 5. Publish. At least one active product, a ready photo cover for every active product and a valid WhatsApp number are required. Selected branding must also be ready.
+
+Website shows a checklist for the **saved draft**, with actions leading to the relevant settings or product. Publish checks readiness first and opens that checklist when details are missing. Save unsaved edits before checking; a concurrent saved edit requires a reload and review. Optional pending/rejected video does not block valid photo products, and the checklist explains that a later publication is needed to include a newly processed video. Before the first publication, Shop settings and the sidebar offer private preview; public Open/Copy website controls appear after publication.
 
 Saving a draft or marking a product active does not change the public website. Publish creates a consistent snapshot of the shop, active products, collections and appearance; customers read only the current published snapshot. Later edits stay private until the next publication. Restoring a published version creates another publication and keeps the current draft saved. The shop address cannot change after its first publication.
 
@@ -92,6 +95,7 @@ The foreground worker needs the Mac awake and online. Stop it with Ctrl-C. Its c
 | Public shop | `/v2/s/SHOP-SLUG` |
 | Authenticated seller commands | `/api/v2/shops/...` |
 | Private draft representation | `/api/v2/shops/SHOP-ID/preview` |
+| Private publication checklist | `/api/v2/shops/SHOP-ID/readiness` |
 | Published representation | `/api/v2/storefront/SHOP-SLUG` |
 | Guarded media | `/api/v2/media/ASSET-ID` |
 | Private operator worker | `/api/v2/operator/...` |

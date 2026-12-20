@@ -2,6 +2,7 @@
 import {all,first,fail,json,uuid,sha256,nowIso} from './core.mjs';
 import {assetView} from './media.mjs';
 import {themeView,positiveVersion,objectKeys} from './theme.mjs';
+import {assessPublicationReadiness} from './readiness.mjs';
 
 export const shopView=row=>({id:row.id,slug:row.slug,name:row.name,instagramHandle:row.instagram_handle,whatsappNumber:row.whatsapp_number,description:row.description,logoAssetId:row.logo_asset_id,heroAssetId:row.hero_asset_id,draftVersion:row.draft_version,publishedRevisionId:row.published_revision_id,createdAt:row.created_at,updatedAt:row.updated_at});
 const parseArray=value=>{try{const result=JSON.parse(value);return Array.isArray(result)?result:[];}catch{return[];}};
@@ -23,12 +24,7 @@ export async function draftSnapshot(env,shop,{requirePublishable=false}={}){
  const assets=new Map(files.map(row=>[row.id,row])),config=themeView(theme).config,ids=new Set(products.map(product=>product.id));
  const collections=await readCollections(env,shop.id,{allowedProductIds:ids});
  const publicShop={id:shop.id,slug:shop.slug,name:shop.name,instagramHandle:shop.instagram_handle,whatsappNumber:shop.whatsapp_number,description:shop.description,logoAssetId:shop.logo_asset_id,heroAssetId:shop.hero_asset_id,logo:assetView(assets.get(shop.logo_asset_id)),hero:assetView(assets.get(shop.hero_asset_id)),url:`/v2/s/${shop.slug}`};
- if(requirePublishable){
-  if(!shop.name.trim()||!/^[1-9]\d{7,14}$/.test(shop.whatsapp_number))fail(400,'Add your shop name and WhatsApp number before publishing.','missing_shop_details');
-  if(!products.length)fail(400,'Mark at least one product as active before publishing.','no_active_products');
-  for(const product of products)if(!product.title.trim()||!product.media.some(asset=>asset.id===product.coverAssetId&&asset.kind==='photo'&&asset.validationStatus==='ready'))fail(400,`Choose a ready photo cover for ${product.title||'each active product'}.`,'missing_cover');
-  for(const id of [shop.logo_asset_id,shop.hero_asset_id].filter(Boolean))if(assets.get(id)?.kind!=='photo')fail(400,'Replace the unavailable branding image before publishing.','invalid_branding');
- }
+ if(requirePublishable){const blocker=assessPublicationReadiness({shop:publicShop,products}).blockers[0];if(blocker)fail(400,blocker.message,blocker.code);}
  // A missing/archived featured product is omitted without exposing its private fields.
  config.featuredProductIds=config.featuredProductIds.filter(id=>ids.has(id));
  const result={schemaVersion:1,shop:publicShop,theme:config,products,collections:collections.filter(collection=>collection.productIds.length),revision:null,publishedAt:null};

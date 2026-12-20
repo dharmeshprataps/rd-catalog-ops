@@ -4,6 +4,7 @@ import {requireMembership} from './auth.mjs';
 import {themeConfig,themeView,objectKeys,plain,uuidList,positiveVersion} from './theme.mjs';
 import {assetView,uploadAsset} from './media.mjs';
 import {shopView,productView,readProducts,readCollections,draftSnapshot,publishSnapshot} from './storefront.mjs';
+import {assessPublicationReadiness} from './readiness.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
@@ -94,6 +95,11 @@ export async function handleCatalog(request,env,user,shopId,tail=''){
  const collection=/^collections\/([^/]+)$/.exec(path);if(collection&&method==='PATCH')return json(await saveCollection(env,user,shop,collection[1],await readJson(request)));
  if(collection&&method==='DELETE'){
   const data=request.body?await readJson(request):{expectedVersion:Number(new URL(request.url).searchParams.get('expectedVersion'))};objectKeys(data,['expectedVersion']);positiveVersion(data.expectedVersion);const existing=await first(env,'SELECT * FROM v2_collections WHERE id=? AND shop_id=?',collection[1],shop.id);if(!existing)fail(404,'Collection not found.','collection_not_found');if(existing.version!==data.expectedVersion)fail(409,'This collection changed. Refresh before deleting.','version_conflict');const op=mutation(env,user,shop,'EXISTS(SELECT 1 FROM v2_collections WHERE id=? AND shop_id=? AND version=?)',[existing.id,shop.id,existing.version]);await finish(env,op,[env.DB.prepare(`DELETE FROM v2_collection_products WHERE collection_id=? AND ${FENCE}`).bind(existing.id,...op.args),env.DB.prepare(`DELETE FROM v2_collections WHERE id=? AND ${FENCE}`).bind(existing.id,...op.args)]);return json({deleted:true,draftVersion:shop.draft_version+1});
+ }
+ if(path==='readiness'&&method==='GET'){
+  const snapshot=await draftSnapshot(env,shop),videos=await all(env,"SELECT DISTINCT a.id,a.validation_status FROM v2_assets a JOIN v2_product_media m ON m.asset_id=a.id JOIN v2_products p ON p.id=m.product_id AND p.shop_id=a.shop_id WHERE p.shop_id=? AND p.status='active' AND a.kind='video' AND a.validation_status IN ('pending','rejected','uploading')",shop.id);
+  if((await first(env,'SELECT draft_version FROM v2_shops WHERE id=?',shop.id))?.draft_version!==shop.draft_version)fail(409,'Your shop changed. Refresh its publication checklist.','version_conflict');
+  return json({readiness:{...assessPublicationReadiness(snapshot),draftVersion:shop.draft_version,published:Boolean(shop.published_revision_id),canPublish:['owner','editor'].includes(shop.membership_role),optionalVideos:{pending:videos.filter(video=>['pending','uploading'].includes(video.validation_status)).length,rejected:videos.filter(video=>video.validation_status==='rejected').length}}});
  }
  if(path==='preview'&&method==='GET')return json({storefront:await draftSnapshot(env,shop),draftVersion:shop.draft_version});
  if(path==='publish'&&method==='POST')return json(await publishSnapshot(env,user,shop,await readJson(request)));
