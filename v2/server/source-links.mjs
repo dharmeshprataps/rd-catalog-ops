@@ -24,4 +24,5 @@ export function sourceProductIds(source){const metadata=sourceMetadata(source),i
 export async function linkedSourceProducts(env,shopId,source){
  const ids=sourceProductIds(source),rows=await all(env,'SELECT id,title,status FROM v2_products WHERE shop_id=? AND id IN(SELECT value FROM json_each(?))',shopId,JSON.stringify(ids)),map=new Map(rows.map(row=>[row.id,row]));return ids.map(id=>map.get(id)).filter(Boolean);
 }
-export async function readSourceAssets(env,shopId,sourceId){return(await all(env,`SELECT a.* FROM v2_source_assets s JOIN v2_sources p ON p.id=s.source_id JOIN v2_assets a ON a.id=s.asset_id AND a.shop_id=p.shop_id WHERE s.source_id=? AND p.shop_id=? AND a.validation_status='ready' AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) ORDER BY s.position,a.id`,sourceId,shopId)).map(assetView);}
+export async function readSourceAssetRows(env,shopId,sourceId){return all(env,`SELECT a.*,s.position FROM v2_source_assets s JOIN v2_sources p ON p.id=s.source_id JOIN v2_assets a ON a.id=s.asset_id AND a.shop_id=p.shop_id WHERE s.source_id=? AND p.shop_id=? AND a.validation_status='ready' AND a.kind IN ('photo','video') AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) ORDER BY s.position,a.id`,sourceId,shopId);}
+export async function readSourceAssets(env,shopId,sourceId){return(await readSourceAssetRows(env,shopId,sourceId)).map(assetView);}

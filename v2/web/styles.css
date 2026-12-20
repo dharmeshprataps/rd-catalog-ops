@@ -189,3 +189,48 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 .source-photo-confirm-post > strong, .source-photo-confirm-post > a, .source-photo-confirm-post > span { display: block; }
 .source-photo-confirm-post > a[hidden] { display: none; }
 .source-photo-confirm-post > a { text-decoration: underline; }
+/* One saved carousel can supply explicitly selected views to several dresses. */
+.source-attachment-dialog { width: 680px; }
+.source-attachment-dialog .dialog-header { gap: 14px; }
+.source-attachment-dialog .dialog-body { overflow-wrap: anywhere; }
+.source-attachment-dialog [hidden] { display: none; }
+.source-attachment-post { border: 1px solid var(--line); border-radius: 7px; padding: 12px; margin-bottom: 18px; }
+.source-attachment-post > strong { font-size: 12px; }
+#source-attachment-caption { max-height: 80px; overflow: auto; white-space: pre-wrap; font-size: 12px; line-height: 1.6; margin: 8px 0; }
+#source-attachment-original { display: block; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+.source-attachment-target { display: grid; grid-template-columns: 110px minmax(0,1fr); gap: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 7px; margin: 12px 0 20px; background: var(--white); }
+.source-attachment-target > .media-visual { height: 145px; min-width: 0; }
+.source-attachment-target > .media-visual img { width: 100%; height: 100%; object-fit: contain; }
+.source-attachment-target > div { min-width: 0; }
+.source-attachment-target h3 { font-size: 20px; margin: 0 0 8px; overflow-wrap: anywhere; }
+.source-attachment-target .eyebrow { font-size: 12px; margin-bottom: 7px; }
+.source-attachment-target .helper { font-size: 12px; margin: 7px 0 0; }
+.source-attachment-selection-tools { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-top: 22px; }
+.source-attachment-selection-tools > strong { font-size: 14px; }
+.source-attachment-selection-tools > div { display: flex; gap: 12px; }
+.source-attachment-selection-tools button { min-height: 44px; font-size: 14px; }
+#source-attachment-files { border: 0; padding: 0; min-width: 0; margin: 12px 0 20px; }
+.source-attachment-file { display: block; border: 1px solid var(--line); border-radius: 7px; min-width: 0; overflow: hidden; background: var(--white); cursor: pointer; }
+.source-attachment-file:has(input:checked) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.source-attachment-file > .media-visual { height: 150px; aspect-ratio: auto; }
+.source-attachment-file-choice { display: flex; align-items: flex-start; gap: 8px; padding: 10px; min-height: 44px; font-size: 14px; line-height: 1.5; }
+.source-attachment-file-choice > input { width: 20px; height: 20px; min-height: 20px; margin: 0; flex: 0 0 20px; accent-color: var(--accent); }
+.source-attachment-file-choice small { display: block; font-size: 12px; color: var(--muted); }
+#source-attachment-confirm-summary { flex-basis: 100%; max-width: none; margin: 0; overflow-wrap: anywhere; }
+.source-attachment-dialog .dialog-footer .action-row { display: flex; width: 100%; gap: 8px; }
+.source-attachment-dialog .dialog-footer .action-row > .button { min-height: 44px; font-size: 14px; flex: 1; }
+.source-attachment-dialog .dialog-footer > .helper:last-child { margin: 0; max-width: none; }
+@media (max-width: 650px) {
+  .source-attachment-dialog .dialog-header { padding: 18px 20px; }
+  .source-attachment-dialog .source-attachment-media { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .source-attachment-target { grid-template-columns: 80px minmax(0,1fr); padding: 10px; gap: 10px; }
+  .source-attachment-target > .media-visual { height: 110px; }
+  .source-attachment-target h3 { font-size: 18px; }
+  .source-attachment-file > .media-visual { height: 135px; }
+  .source-attachment-file-choice { padding: 8px; gap: 6px; font-size: 14px; }
+}
+
+.source-attachment-dialog .field { font-size: 14px; }
+.source-attachment-dialog [data-refresh-source-products] { font-size: 14px; min-height: 44px; }
+
+#source-attachment-selection-summary, #source-attachment-confirm-summary, #source-attachment-status, #source-attachment-error { font-size: 14px; }

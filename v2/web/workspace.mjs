@@ -303,7 +303,7 @@ export async function renderImports(root, context) {
     const sourceCard = source => {
         const photo = source.photos?.find(asset => assetUrl(asset)), video = source.videos?.find(asset => assetUrl(asset));
         const linked = Array.isArray(source.products) ? source.products : [];
-        const canAttach = editable && (photo || video) && context.products.some(product => product.status !== 'archived' && !linked.some(item => item.id === product.id));
+        const canAttach = editable && (photo || video) && context.products.some(product => product.status !== 'archived');
         const open = linked.map(product => `<span class="source-association"><button type="button" class="button secondary small" data-source-open-product="${escape(product.id)}">Open ${escape(product.title)}${product.status === 'archived' ? ' (archived)' : ''}</button>${editable ? `<button type="button" class="quiet-link" data-source-correct="${escape(source.id)}" data-source-from="${escape(product.id)}" aria-label="Correct link to ${escape(product.title)}">Correct link</button>` : ''}</span>`).join('');
         return `<article class="source-card" data-source-id="${escape(source.id)}">${mediaTile(photo || video)}<div><p class="eyebrow">${photo && (photo.sourceSelection === 'seller_selected' || photo.id === source.suppliedPhoto?.assetId) ? 'SELLER-SELECTED PHOTO' : photo || video ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${open}${editable && !photo ? `<button type="button" class="button secondary small" data-source-photo="${escape(source.id)}">Add a clean photo</button>` : ''}${editable && photo && !linked.length ? `<button class="button secondary small" data-source-product="${escape(source.id)}">Create product</button>` : ''}${canAttach ? `<button type="button" class="quiet-link" data-source-attach="${escape(source.id)}">Add to existing product</button>` : ''}${!photo && !video ? '<span class="helper">A clean original photo is needed to create a product from this post.</span>' : !photo && !linked.length ? '<span class="helper">Add a clean photo here, or add this video to a product with its own photo cover.</span>' : ''}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`;
     };
@@ -489,23 +489,23 @@ export async function renderImports(root, context) {
             return;
         }
         const attach = event.target.closest('[data-source-attach]');
-        if (attach && !loading && !cursorProblem && current() && await requireShopEdit(context)) {
-            if (loading || cursorProblem || !current()) return;
-            const source = sources.find(item => item.id === attach.dataset.sourceAttach);
-            if (source) {
+        if (attach) {
+            if (loading || cursorProblem || !current() || pendingSources.has(attach.dataset.sourceAttach)) return;
+            const source = sources.find(item => item.id === attach.dataset.sourceAttach); if (!source) return;
+            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
+            pendingSources.add(source.id); syncPageControls();
+            try {
+                if (!await requireShopEdit(context) || !origin()) return;
                 closeAttachment?.({force:true});
                 closeAttachment = openSourceAttachment(source, context, async result => {
-                    if (stopped) return;
-                    if (!await context.refreshShop() || stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
-                    const data = await shopApi({id: selectedShopId}, 'products');
-                    if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
+                    if (!origin() || !await context.refreshShop() || !origin()) return;
+                    const data = await shopApi({id:selectedShopId}, 'products'); if (!origin()) return;
                     context.products = data.products || [];
-                    await load({afterCurrent:true});
-                    if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
-                    toast(result.reused ? 'This post is already linked. Your product edits stay saved.' : 'Saved media added to the product draft. Review it before publishing.');
-                    openProductEditor(result.product, context);
-                },{sourcesPath:sourcesPath()});
-            }
+                    await load({afterCurrent:true}); if (!origin()) return;
+                    toast(result.reused ? 'This save is confirmed. Your current product edits stay saved.' : result.addedMedia === 0 ? 'Selection confirmed. These files are already in the product gallery.' : 'Selected files added to the product draft. Review it before publishing.');
+                    openProductEditor(result.product, context, {isOriginCurrent:origin});
+                }, {sourcesPath:sourcesPath(), isOriginCurrent:origin});
+            } finally { pendingSources.delete(source.id); if (current()) syncPageControls(); }
             return;
         }
         const create = event.target.closest('[data-source-product]'); if (create) {

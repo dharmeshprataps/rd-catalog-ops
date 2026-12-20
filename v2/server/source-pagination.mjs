@@ -62,7 +62,7 @@ export async function listSourcePage(env,shopId,accountId,{limit,after}){
 export async function hydrateSourceRows(env,shopId,rows){
  const pageIds=JSON.stringify(rows.map(row=>row.id)),productIds=[...new Set(rows.flatMap(sourceProductIds))];
  const [assets,products]=await Promise.all([
-  rows.length?all(env,`SELECT a.*,s.source_id,s.position FROM v2_source_assets s JOIN v2_sources p ON p.id=s.source_id JOIN v2_assets a ON a.id=s.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? AND s.source_id IN(SELECT value FROM json_each(?)) AND a.validation_status='ready' AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) ORDER BY s.position,a.id`,shopId,pageIds):[],
+  rows.length?all(env,`SELECT a.*,s.source_id,s.position FROM v2_source_assets s JOIN v2_sources p ON p.id=s.source_id JOIN v2_assets a ON a.id=s.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? AND s.source_id IN(SELECT value FROM json_each(?)) AND a.validation_status='ready' AND a.kind IN ('photo','video') AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) ORDER BY s.position,a.id`,shopId,pageIds):[],
   productIds.length?all(env,'SELECT id,title,status FROM v2_products WHERE shop_id=? AND id IN(SELECT value FROM json_each(?))',shopId,JSON.stringify(productIds)):[],
  ]);
  const owned=new Map(products.map(product=>[product.id,product])),mediaBySource=new Map();
@@ -72,7 +72,7 @@ export async function hydrateSourceRows(env,shopId,rows){
   const supplied=receipt&&selected.has(receipt.assetId)&&media.some(asset=>asset.kind==='photo'&&asset.id===receipt.assetId)&&typeof receipt.selectedAt==='string'
    ?{assetId:receipt.assetId,provenance:'seller_selected',selectedAt:receipt.selectedAt}:null;
   return{id:row.id,version:row.version,url:row.canonical_url,caption:row.caption,status:row.status,
-   photos:media.filter(asset=>asset.kind==='photo'),videos:media.filter(asset=>asset.kind==='video'),productIds:linked.map(product=>product.id),products:linked,...supplied?{suppliedPhoto:supplied}:{}};
+   mediaOrder:media.map(asset=>asset.id),photos:media.filter(asset=>asset.kind==='photo'),videos:media.filter(asset=>asset.kind==='video'),productIds:linked.map(product=>product.id),products:linked,...supplied?{suppliedPhoto:supplied}:{}};
  });
 }
 export const sourceSummary=sources=>({captured:sources.length,usable:sources.filter(source=>source.photos.length).length,
