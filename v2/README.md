@@ -157,6 +157,6 @@ Run `node --test v2/tests/recovery-drill.test.mjs` to exercise restoring the dat
 
 ## Hourly browser integration tests
 
-From the repository root, run `npm run v2:e2e`. The versioned Playwright suite runs real seller and shopper journeys in Chromium at 390px and 1280px. Each test starts the local catalogue HTTP server on an ephemeral loopback port with its own temporary SQLite database and original-file storage. Fixtures use generated accounts and photos. The WhatsApp assertion checks the destination, dress name and product link without sending a message.
+From the repository root, run `npm run v2:e2e`. The versioned Playwright suite runs real seller and shopper journeys in Chromium at 390px and 1280px. Each test starts the local catalogue HTTP server on an ephemeral loopback port with its own temporary SQLite database and original-file storage. Fixtures use generated accounts, photos and a one-second moving video pattern. The playback test requires local ffmpeg with the libvpx-vp9 encoder on PATH. The WhatsApp assertion checks the destination, dress name and product link without sending a message.
 
 On a fresh checkout with Node 22.13 or newer, install the locked runner with `npm ci --prefix v2/e2e`, then run `npm --prefix v2/e2e exec -- playwright install chromium`. The latest HTML report is `workspace/browser-tests/report/index.html`. Failed tests retain a screenshot and trace in `workspace/browser-tests/results/`. The hourly Codex task runs on the Mac, independently of the development sprint. It needs the Mac awake and Codex available.

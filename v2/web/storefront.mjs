@@ -130,7 +130,15 @@ export function renderStorefront(container, snapshot, { preview = false, onEvent
         if(collection){const id=collection.dataset.collection||null;if(preview)collectionChanged(id);else navigation.selectCollection(id);$('#shop-products',container)?.scrollIntoView({behavior:'smooth'});return;}
         if(event.target.closest('[data-whatsapp]')&&!preview)onEvent?.('whatsapp_click',null);
     };
-    const handlePlay = event => {if(event.target.tagName!=='VIDEO')return;for(const other of $$('video',container))if(other!==event.target)other.pause();if(!preview)onEvent?.('reel_play',null);};
+    const handlePlay = event => {
+        const video = event.target;
+        if (video.tagName !== 'VIDEO') return;
+        for (const other of $$('video', container)) {
+            if (other !== video) other.pause();
+        }
+        const productId = video.closest('[data-reel-product]')?.dataset.reelProduct;
+        if (!preview && lookup.has(productId)) onEvent?.('reel_play', productId);
+    };
     container.addEventListener('click',handleClick);container.addEventListener('play',handlePlay,true);
     const cleanup=()=>{disposed=true;navigation?.dispose();activeDialog?.({restoreFocus:false});activeDialog=null;closeManualCollection?.({restoreFocus:false});container.removeEventListener('click',handleClick);container.removeEventListener('play',handlePlay,true);for(const video of $$('video',container))video.pause();};
     renderCleanups.set(container,cleanup);return cleanup;
