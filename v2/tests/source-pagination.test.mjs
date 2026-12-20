@@ -174,3 +174,91 @@ test('viewers can page saved posts; foreign, anonymous and revoked memberships c
  f.DB.prepare=sql=>{const statement=prepare(sql);if(sql.startsWith('SELECT a.*,s.source_id')){const all=statement.all;statement.all=async()=>{revoked=true;f.db.prepare('DELETE FROM v2_memberships WHERE shop_id=? AND account_id=?').run(f.shop.id,f.user.id);return all();};}return statement;};
  const denied=await f.call('sources?limit=25');assert.equal(revoked,true);assert.equal(denied.status,404);assert.equal((await denied.text()).includes('Saved original caption'),false);
 });
+
+test('unlinked filter uses the whole shop and matches the established source relationships',async t=>{
+ const f=await setup(t), rows=await f.seed(122,{media:false});
+ const other=await(await f.signup('another-filter-shop@example.test')).json();
+ const foreign=await f.source(0,{shopId:other.shop.id,prefix:'20000000',media:false});
+ const setMetadata=(index,value)=>f.db.prepare('UPDATE v2_sources SET metadata_json=? WHERE id=?').run(value,rows[index].id);
+ const explicit=JSON.stringify({productLinksExplicit:true,productIds:[]});
+ setMetadata(0,explicit); // The old implicit link was deliberately removed.
+ setMetadata(1,JSON.stringify({productIds:[foreign.id,rows[4].id,rows[8].id]}));
+ setMetadata(2,JSON.stringify({productIds:[foreign.id]}));
+ setMetadata(3,JSON.stringify({productIds:[...Array(500).fill(null),rows[4].id]}));
+ setMetadata(4,'{not json'); // Malformed legacy metadata still has an implicit link.
+ setMetadata(8,JSON.stringify({productLinksExplicit:1})); // Only the JSON boolean true disables it.
+ setMetadata(9,JSON.stringify({productIds:rows[4].id}));
+ f.db.prepare("UPDATE v2_products SET status='archived' WHERE id=?").run(rows[4].id);
+ const expected=[];
+ let cursor;
+ do {
+  const result=await f.page(cursor);
+  expected.push(...result.sources.filter(row=>!row.productIds.length).map(row=>row.id));
+  cursor=result.pageInfo.nextCursor;
+ } while(cursor);
+ assert.ok(expected.includes(rows[0].id) && expected.includes(rows[2].id) && expected.includes(rows[3].id));
+ assert.ok(!expected.includes(rows[1].id) && !expected.includes(rows[4].id) && !expected.includes(rows[8].id));
+ assert.ok(expected.includes(rows[9].id));
+ const before=f.state(),seen=[];
+ do {
+  const response=await f.call('sources?link=unlinked&limit=17'+(cursor?'&cursor='+cursor:''));
+  assert.equal(response.status,200);
+  const result=await response.json();
+  assert.equal(result.summary.totalMatching,expected.length);
+  assert.equal(result.summary.totalCaptured,122);
+  assert.ok(result.sources.every(row=>!row.products.length && !row.productIds.length));
+  seen.push(...result.sources.map(row=>row.id)); cursor=result.pageInfo.nextCursor;
+ } while(cursor);
+ assert.deepEqual(seen,expected);
+ assert.deepEqual(f.state(),before);
+});
+
+test('filtered cursors keep their filter and shop when an anchor becomes linked',async t=>{
+ const f=await setup(t), rows=await f.seed(8,{linked:false,media:false});
+ const read=(options,cookie=f.cookie)=>f.call('sources?'+options,{cookie});
+ const first=await(await read('link=unlinked&limit=2')).json();
+ const cursor=first.pageInfo.nextCursor,allCursor=(await f.page(null,{limit:2})).pageInfo.nextCursor;
+ for(const invalid of ['link=unlinked&cursor='+allCursor,'link=all&cursor='+cursor,'cursor='+cursor,'link=','link=other','link=all&link=unlinked']){
+  assert.equal((await read(invalid)).status,400,invalid);
+ }
+ const other=await f.signup('other-filter-owner@example.test'),identity=await other.clone().json(),otherCookie=f.cookies(other);
+ assert.equal((await read('link=unlinked',otherCookie)).status,404);
+ assert.equal((await f.api('shops/'+identity.shop.id+'/sources?link=unlinked&cursor='+cursor,{cookie:otherCookie})).status,400);
+ f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=? AND account_id=?").run(f.shop.id,f.user.id);
+ const insert=f.db.prepare('INSERT INTO v2_products (id,shop_id,title,created_at,updated_at) VALUES(?,?,?,?,?)');
+ for(const row of rows.slice(1))insert.run(row.id,f.shop.id,'Linked piece',tiedDate,tiedDate);
+ const end=await(await read('link=unlinked&cursor='+cursor)).json();
+ assert.deepEqual(end.sources,[]);assert.equal(end.summary.totalMatching,1);assert.equal(end.pageInfo.hasMore,false);
+ assert.equal((await(await read('link=unlinked')).json()).sources[0].id,rows[0].id);
+ insert.run(rows[0].id,f.shop.id,'Last piece',tiedDate,tiedDate);
+ const empty=await(await read('link=unlinked')).json();
+ assert.deepEqual(empty.sources,[]);assert.equal(empty.summary.totalMatching,0);assert.equal(empty.summary.totalCaptured,8);
+ assert.equal((await f.call('sources/'+rows[0].id+'/correct',{method:'POST',data:{}})).status,403);
+});
+
+test('a filtered page hydrates only matching source files and keeps link state from its count snapshot',async t=>{
+ const f=await setup(t), rows=await f.seed(10), prepare=f.DB.prepare;
+ let raced=false,mediaIds;
+ f.DB.prepare=sql=>{
+  assert.ok(!sql.startsWith('SELECT id,title,status FROM v2_products'),'Link state is already resolved by the filter');
+  const statement=prepare(sql);
+  if(sql.startsWith('SELECT a.*,s.source_id')){
+   const bind=statement.bind;
+   statement.bind=(...args)=>{
+    mediaIds=JSON.parse(args[1]);
+    f.db.prepare('INSERT INTO v2_products(id,shop_id,title,created_at,updated_at) VALUES(?,?,?,?,?)')
+      .run(rows[1].id,f.shop.id,'Just linked elsewhere',tiedDate,tiedDate);
+    raced=true;
+    return bind(...args);
+   };
+  }
+  return statement;
+ };
+ const result=await(await f.call('sources?link=unlinked&limit=2')).json();
+ assert.ok(raced);assert.deepEqual(mediaIds,[rows[1].id,rows[2].id]);
+ assert.equal(result.summary.totalMatching,7);
+ assert.deepEqual(result.sources.map(row=>row.products),[[],[]]);
+ f.DB.prepare=prepare;
+ const refresh=await(await f.call('sources?link=unlinked&limit=2')).json();
+ assert.equal(refresh.summary.totalMatching,6);assert.equal(refresh.sources[0].id,rows[2].id);
+});

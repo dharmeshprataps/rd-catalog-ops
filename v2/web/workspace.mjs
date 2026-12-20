@@ -288,17 +288,18 @@ export async function renderImports(root, context) {
     const editable = canEditShop(context), selectedShopId = context.shop.id, selectedAccountId = context.accountId;
     const PAGE_SIZE = 25;
     let pageState = importsPageState.get(context);
-    if (!pageState || pageState.accountId !== selectedAccountId || pageState.shopId !== selectedShopId) { pageState = {accountId:selectedAccountId,shopId:selectedShopId,cursors:[null],index:0}; importsPageState.set(context,pageState); }
+    if (!pageState || pageState.accountId !== selectedAccountId || pageState.shopId !== selectedShopId) { pageState = {accountId:selectedAccountId,shopId:selectedShopId,cursors:[null],index:0,filter:'all'}; importsPageState.set(context,pageState); }
     const current = () => !stopped && root.isConnected && sourceCardsHost?.isConnected && $('#source-cards',root) === sourceCardsHost && context.shop?.id === selectedShopId && context.accountId === selectedAccountId;
-    const sourcesPath = (cursor = pageState.cursors[pageState.index]) => { const query = new URLSearchParams({limit:String(PAGE_SIZE)}); if (cursor) query.set('cursor',cursor); return 'sources?' + query; };
-    const pageKey = () => pageState.index + ':' + (pageState.cursors[pageState.index] || '');
+    const sourcesPath = (cursor = pageState.cursors[pageState.index], filter = pageState.filter) => { const query = new URLSearchParams({limit:String(PAGE_SIZE)}); if (filter === 'unlinked') query.set('link','unlinked'); if (cursor) query.set('cursor',cursor); return 'sources?' + query; };
     let pageInfo = {hasMore:false,nextCursor:null}, hasSourcePage = false, cursorProblem = false, lastPageRequest = null, pendingPage = null, pageIntent = 0;
     let jobs = [], worker = {}, sources = [], summary = { captured: 0, photos: 0, videos: 0, usable: 0 }, timer, stopped = false, loading = false;
     let loadPromise = null, queuedRefresh = null;
     const pendingJobs = new Set(), pendingSources = new Set(); let startingImport = false;
     let closeAttachment = null, closeCorrection = null, closePhoto = null, closeDress = null;
-    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div>${editable ? '' : readOnlyNotice}<div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>${editable ? 'Bring in a collection.' : 'Saved import information'}</h2>${editable ? `<form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form>` : `<p class="muted">Review collected posts and import progress. An owner or editor can start or resume an import.</p><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p>`}</section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><p id="import-status-error" class="form-error" role="alert" hidden></p><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>${editable ? 'Turn a saved post into a piece.' : 'Saved Instagram posts'}</h2><p id="source-summary" class="muted">Checking saved posts…</p></div></div><nav class="source-pagination" aria-label="Saved Instagram post pages"><button type="button" class="button secondary" id="source-page-previous" data-source-page="previous" disabled>Previous</button><span id="source-page-summary" class="helper" role="status" tabindex="-1">Opening saved posts…</span><button type="button" class="button secondary" id="source-page-next" data-source-page="next" disabled>Next</button></nav><p id="source-page-status" class="helper" role="status"></p><p id="source-page-error" class="form-error" role="alert" hidden></p><div class="source-page-recovery"><button type="button" class="button secondary" id="source-page-retry" hidden>Try again</button><button type="button" class="button secondary" id="source-page-reset" hidden>Start at first page</button></div><div id="source-cards" class="source-cards"><p class="helper" role="status">Loading saved posts…</p></div><nav class="source-pagination" aria-label="Saved Instagram post pages at end of page"><button type="button" class="button secondary" id="source-page-previous-bottom" data-source-page="previous" disabled>Previous</button><span id="source-page-summary-bottom" class="helper"></span><button type="button" class="button secondary" id="source-page-next-bottom" data-source-page="next" disabled>Next</button></nav></section>`;
+    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div>${editable ? '' : readOnlyNotice}<div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>${editable ? 'Bring in a collection.' : 'Saved import information'}</h2>${editable ? `<form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form>` : `<p class="muted">Review collected posts and import progress. An owner or editor can start or resume an import.</p><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p>`}</section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><p id="import-status-error" class="form-error" role="alert" hidden></p><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>${editable ? 'Turn a saved post into a piece.' : 'Saved Instagram posts'}</h2><p id="source-summary" class="muted">Checking saved posts…</p></div></div><label class="field source-link-filter">Show posts<select id="source-link-filter"><option value="all">All saved posts</option><option value="unlinked">No linked dress</option></select></label><nav class="source-pagination" aria-label="Saved Instagram post pages"><button type="button" class="button secondary" id="source-page-previous" data-source-page="previous" disabled>Previous</button><span id="source-page-summary" class="helper" role="status" tabindex="-1">Opening saved posts…</span><button type="button" class="button secondary" id="source-page-next" data-source-page="next" disabled>Next</button></nav><p id="source-page-status" class="helper" role="status"></p><p id="source-page-error" class="form-error" role="alert" hidden></p><div class="source-page-recovery"><button type="button" class="button secondary" id="source-page-retry" hidden>Try again</button><button type="button" class="button secondary" id="source-page-reset" hidden>Start at first page</button></div><div id="source-cards" class="source-cards"><p class="helper" role="status">Loading saved posts…</p></div><nav class="source-pagination" aria-label="Saved Instagram post pages at end of page"><button type="button" class="button secondary" id="source-page-previous-bottom" data-source-page="previous" disabled>Previous</button><span id="source-page-summary-bottom" class="helper"></span><button type="button" class="button secondary" id="source-page-next-bottom" data-source-page="next" disabled>Next</button></nav></section>`;
     const sourceCardsHost = $('#source-cards',root);
+    const linkFilter = $('#source-link-filter',root);
+    linkFilter.value = pageState.filter;
     const quantity = (count,label) => `${count} ${label}${count === 1 ? '' : 's'}`;
     const jobState = job => ({ queued: 'Waiting to start', leased: 'Collecting content', collecting: 'Collecting content', processing: 'Checking media', blocked: 'Needs attention', complete: 'Ready for review', completed: 'Ready for review', partial: 'Partly ready', failed: 'Processing paused', cancelled: 'Stopped' }[job.status] || job.stage?.replaceAll('_', ' ') || job.status);
     const sourceCard = source => {
@@ -311,6 +312,7 @@ export async function renderImports(root, context) {
     const syncPageControls = () => {
         if (!current()) return;
         const busy = loading || pendingSources.size > 0;
+        linkFilter.disabled = busy;
         $('#source-cards',root).setAttribute('aria-busy',String(loading));
         for (const button of $$('[data-source-page="previous"]',root)) button.disabled = busy || pageState.index === 0;
         for (const button of $$('[data-source-page="next"]',root)) button.disabled = busy || cursorProblem || !hasSourcePage || !pageInfo.hasMore;
@@ -329,27 +331,30 @@ export async function renderImports(root, context) {
     };
     const drawSources = () => {
         if (!hasSourcePage || !current()) return;
+        const matches = pageState.filter === 'unlinked' ? `${quantity(summary.totalMatching,'post')} with no linked dress. ` : '';
         const total = Number.isSafeInteger(summary.totalCaptured) ? `${quantity(summary.totalCaptured,'saved post')} in this shop. ` : '';
-        $('#source-summary', root).textContent = summary.scope === 'page' ? `${total}This page: ${quantity(sources.length,'post')} · ${quantity(summary.photos || 0,'photo')} · ${quantity(summary.videos || 0,'video')} · ${quantity(summary.usable || 0,'post')} with usable photos.` : `Showing ${quantity(sources.length,'post')} on this page. Additional counts are unavailable.`;
-        $('#source-cards', root).innerHTML = sources.map(sourceCard).join('') || emptyState('Your source content will appear here.', 'You can also add photos and videos directly from Media.');
+        $('#source-summary', root).textContent = summary.scope === 'page' ? `${matches}${total}This page: ${quantity(sources.length,'post')} · ${quantity(summary.photos || 0,'photo')} · ${quantity(summary.videos || 0,'video')} · ${quantity(summary.usable || 0,'post')} with usable photos.` : `Showing ${quantity(sources.length,'post')} on this page. Additional counts are unavailable.`;
+        $('#source-cards', root).innerHTML = sources.map(sourceCard).join('') || (pageState.filter === 'unlinked' && summary.totalCaptured > 0
+            ? emptyState('Every saved post has a linked dress.', 'Choose All saved posts to review those links.')
+            : emptyState('Your source content will appear here.', 'You can also add photos and videos directly from Media.'));
         enableImageFallback($('#source-cards', root));
         syncPageControls();
     };
     const draw = () => { if (!current()) return; drawJobs(); drawSources(); };
-    const load = ({afterCurrent = false,targetIndex = pageState.index,cursor = pageState.cursors[targetIndex] || null,reset = false} = {}) => {
+    const load = ({afterCurrent = false,targetIndex = pageState.index,cursor = pageState.cursors[targetIndex] || null,reset = false,filter = pageState.filter} = {}) => {
         if (!current()) return Promise.resolve(false);
         if (loadPromise) {
             if (!afterCurrent) return loadPromise;
             if (!queuedRefresh) queuedRefresh = loadPromise.then(() => { queuedRefresh = null; return load(); });
             return queuedRefresh;
         }
-        const requested = {targetIndex,cursor,reset};
+        const requested = {targetIndex,cursor,reset,filter};
         if (reset || targetIndex !== pageState.index || cursor !== (pageState.cursors[pageState.index] || null)) pageIntent++;
         lastPageRequest = requested; loading = true; pendingPage = targetIndex;
         $('#source-page-status',root).textContent = `Loading page ${targetIndex + 1}…${hasSourcePage ? ` Page ${pageState.index + 1} remains shown until it is ready.` : ''}`; syncPageControls();
         loadPromise = (async () => {
             try {
-                const [jobResult,sourceResult] = await Promise.allSettled([shopApi({id:selectedShopId},'imports'),shopApi({id:selectedShopId},sourcesPath(cursor))]);
+                const [jobResult,sourceResult] = await Promise.allSettled([shopApi({id:selectedShopId},'imports'),shopApi({id:selectedShopId},sourcesPath(cursor,filter))]);
                 if (!current()) return false;
                 if (jobResult.status === 'fulfilled') {
                     jobs = (jobResult.value.jobs || []).filter(job=>job.kind === 'instagram_import'); worker = jobResult.value.worker || {};
@@ -360,11 +365,23 @@ export async function renderImports(root, context) {
                 }
                 try {
                     if (sourceResult.status === 'rejected') throw sourceResult.reason;
-                    const b = sourceResult.value;
+                    let b = sourceResult.value;
+                    // Linking the last card on a later page can exhaust its cursor.
+                    // Resolve outstanding posts before committing the new view.
+                    if (filter === 'unlinked' && targetIndex > 0 && b.sources?.length === 0) {
+                        targetIndex = 0; cursor = null; reset = true;
+                        if (b.summary?.totalMatching > 0) b = await shopApi({id:selectedShopId},sourcesPath(null,filter));
+                        if (!current()) return false;
+                    }
+                    if (filter === 'unlinked' && (!Number.isSafeInteger(b.summary?.totalMatching) ||
+                        b.summary.totalMatching < 0 || b.summary.totalMatching > b.summary.totalCaptured ||
+                        !Number.isSafeInteger(b.summary.totalCaptured) || b.sources?.some(item=>item.productIds?.length))) {
+                        throw Error('The saved-post filter could not be verified. Try again.');
+                    }
                     if (!Array.isArray(b.sources) || b.sources.length > PAGE_SIZE || typeof b.pageInfo?.hasMore !== 'boolean' || b.pageInfo.hasMore && (typeof b.pageInfo.nextCursor !== 'string' || !b.pageInfo.nextCursor)) throw Error('Saved post paging could not be verified. Try again.');
                     if (reset) pageState.cursors = [null];
                     else if (pageState.cursors[targetIndex] !== cursor) { pageState.cursors.splice(targetIndex); pageState.cursors[targetIndex] = cursor; }
-                    pageState.index = targetIndex;
+                    pageState.index = targetIndex; pageState.filter = filter; linkFilter.value = filter;
                     sources = b.sources; summary = b.summary || {}; pageInfo = {hasMore:b.pageInfo.hasMore,nextCursor:b.pageInfo.hasMore ? b.pageInfo.nextCursor : null};
                     hasSourcePage = true; cursorProblem = false;
                     setError($('#source-page-error',root),''); $('#source-page-retry',root).hidden = true; $('#source-page-reset',root).hidden = true;
@@ -372,6 +389,7 @@ export async function renderImports(root, context) {
                     drawSources(); return true;
                 } catch (error) {
                     if (current()) {
+                        linkFilter.value = pageState.filter;
                         cursorProblem = ['invalid_source_cursor','source_cursor_stale'].includes(error.code);
                         setError($('#source-page-error',root),cursorProblem ? 'Saved post paging changed. Start at the first page, or use Previous to return to a visited page.' : error);
                         $('#source-page-reset',root).hidden = !cursorProblem;
@@ -387,6 +405,7 @@ export async function renderImports(root, context) {
     };
     await load();
     if (!current()) return;
+    linkFilter.onchange = () => load({targetIndex:0,cursor:null,reset:true,filter:linkFilter.value});
     $('#refresh-imports',root).onclick = () => load();
     $('#source-page-retry',root).onclick = () => load(lastPageRequest || {});
     $('#source-page-reset',root).onclick = () => load({targetIndex:0,cursor:null,reset:true});
@@ -444,7 +463,7 @@ export async function renderImports(root, context) {
         if (supplyPhoto) {
             if (loading || cursorProblem || !current() || pendingSources.has(supplyPhoto.dataset.sourcePhoto)) return;
             const source = sources.find(item => item.id === supplyPhoto.dataset.sourcePhoto); if (!source) return;
-            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
+            const intent = pageIntent, origin = () => current() && pageIntent === intent;
             pendingSources.add(source.id); syncPageControls();
             try {
                 if (!await requireShopEdit(context) || !origin()) return;
@@ -460,7 +479,7 @@ export async function renderImports(root, context) {
         const open = event.target.closest('[data-source-open-product]');
         if (open) {
             if (loading || cursorProblem || !current()) return;
-            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
+            const intent = pageIntent, origin = () => current() && pageIntent === intent;
             buttonBusy(open, true, 'Opening…');
             try { const result = await shopApi({id:selectedShopId}, 'products/' + encodeURIComponent(open.dataset.sourceOpenProduct)); if (origin()) { if (canEditShop(context)) openProductEditor(result.product, context,{isOriginCurrent:origin}); else openProductDetails(result.product); } }
             catch (error) { if (!stopped) setError($('#import-error', root), error); }
@@ -493,7 +512,7 @@ export async function renderImports(root, context) {
         if (attach) {
             if (loading || cursorProblem || !current() || pendingSources.has(attach.dataset.sourceAttach)) return;
             const source = sources.find(item => item.id === attach.dataset.sourceAttach); if (!source) return;
-            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
+            const intent = pageIntent, origin = () => current() && pageIntent === intent;
             pendingSources.add(source.id); syncPageControls();
             try {
                 if (!await requireShopEdit(context) || !origin()) return;
@@ -513,7 +532,7 @@ export async function renderImports(root, context) {
         if (newDress) {
             if (loading || cursorProblem || !current() || pendingSources.has(newDress.dataset.sourceNewProduct)) return;
             const source = sources.find(item => item.id === newDress.dataset.sourceNewProduct); if (!source) return;
-            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
+            const intent = pageIntent, origin = () => current() && pageIntent === intent;
             pendingSources.add(source.id); syncPageControls();
             try {
                 if (!await requireShopEdit(context) || !origin()) return;

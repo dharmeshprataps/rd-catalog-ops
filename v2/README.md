@@ -45,7 +45,7 @@ Use `localhost` consistently for browser sign-in. The development server binds t
 npm run v2:test
 ```
 
-Tests use isolated local SQLite and storage fixtures. They cover authentication, membership, media validation, optimistic edits, publication isolation, job leases, source retries, migrations and worker interruption. They make no live Instagram or image-generation calls.
+Tests use isolated local SQLite and storage fixtures. They cover authentication, membership, media validation, optimistic edits, publication isolation, job leases, source retries, migrations and worker interruption. They make no live Instagram or image-generation calls. With the hosted project dependencies installed, run `node --test v2/tests/d1/source-pagination.test.mjs` from the repository root to check filtered paging against the local D1 emulator and its SQL limits.
 
 ## Seller workflow and publication
 
@@ -77,7 +77,7 @@ Instagram intake accepts downloaded original photos or frames decoded from a ver
 
 Imports currently **save sources; they do not semantically analyse, identify or group products with AI**. The seller creates and edits products from the saved source content. Uploading or pasting a Reel link alone does not promise a playable local video.
 
-In **Imports**, browse saved posts 25 at a time with **Previous** and **Next**. Each page shows its own media counts and the shop’s total saved posts. You can open a linked dress or correct a post from a later page. Refresh reads the current page from the catalogue database.
+In **Imports**, browse saved posts 25 at a time with **Previous** and **Next**. Each page shows its own media counts and the shop’s total saved posts. You can open a linked dress or correct a post from a later page. Refresh reads the current page from the catalogue database. Choose **No linked dress** to find posts anywhere in the shop that still need organising. The count includes posts without a usable photo. A post linked to an archived dress still has a link and stays under **All saved posts**. If the last match on a later page gets linked, Imports returns to the first page of remaining matches.
 
 When a saved post has no usable photo, open **Add a clean photo** in Imports. Choose a photo from this shop or preview a new original, compare it with the linked post, then confirm. The post identifies the photo as seller-selected. File validation checks the image format. The seller confirms that the garment matches the post. You can subsequently create a dress or attach the post to an existing dress. A successful upload also makes the original available in Media.
 

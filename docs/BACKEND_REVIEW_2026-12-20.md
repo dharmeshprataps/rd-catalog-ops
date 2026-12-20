@@ -23,3 +23,9 @@ The local database and private object store were recovered together in [the isol
 ## Operator batch preparation follow-up
 
 With 499 products and two new source posts, the old operator command reported a capacity failure after writing its first dress without an operation receipt. [#27](https://github.com/dharmeshprataps/rd-catalog-ops/issues/27) now checks editor access, source versions, live ordered media evidence, receipt identity and total capacity as part of the write. The five-statement transaction covers up to 20 new products. Resolving old source links uses one shop-scoped product lookup for the whole request. Replays read the original receipt and preserve later seller changes. An isolated D1 emulator exercised both 481 + 20 (rejected cleanly) and 480 + 20 (accepted with one receipt); hosted capacity/latency were not measured.
+
+## Filtering saved posts across a shop
+
+The #28 filter computes its matching IDs and count together before paginating. Only the returned posts receive a media lookup. Unfiltered clients retain their existing response. On 2,000 synthetic posts, 500 dresses and 200 matches, an initial SQLite plan scanned sources across shops and repeatedly searched a shop’s dresses. The final plan uses the shop’s sources index and looks up each candidate dress by its primary key. The measured local fixture took about 4 ms, compared with 494 ms on the first version. The matching count still requires checking each post in the selected shop.
+
+SQLite alone accepted a long UUID pattern that the local D1 emulator rejected. Using two shorter pattern checks retained legacy link semantics, and a repeatable D1 integration test now exercises the actual filtered HTTP route. The exercise covers local adapter compatibility and query shape. Production tail latency remains unmeasured.
