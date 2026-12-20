@@ -18,7 +18,7 @@ export async function startSeller(root) {
         return {view: NAV.some(([id]) => id === requested) ? requested : 'collection', productId: /^[a-f0-9-]{36}$/i.test(query.get('edit') || '') ? query.get('edit') : null, field: ['name', 'whatsappNumber', 'add-product', 'pick-logo', 'pick-hero'].includes(query.get('field')) ? query.get('field') : null, shopId: query.get('shopId')};
     };
     const fragmentToken = () => { const token = new URLSearchParams(location.hash.slice(1)).get('invite'); return /^[a-f0-9]{64}$/.test(token || '') ? token : ''; };
-    const context = { shop: null, products: [], assets: [], collections: [], navigate, refresh, refreshShop, preview, setDirty(value) { dirty = value; const status = $('#draft-state'); if (status)
+    const context = { get accountId() { return session?.user?.id ?? null; }, shop: null, products: [], assets: [], collections: [], navigate, refresh, refreshShop, preview, setDirty(value) { dirty = value; const status = $('#draft-state'); if (status)
             status.textContent = value ? 'Unsaved changes' : 'Saved to your workspace'; }, saveWebsite: null };
     const closePrivateDialogs = () => { for (const dialog of document.querySelectorAll('dialog')) {
         for (const video of dialog.querySelectorAll('video'))

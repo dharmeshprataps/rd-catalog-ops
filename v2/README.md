@@ -77,6 +77,8 @@ Instagram intake accepts downloaded original photos or frames decoded from a ver
 
 Imports currently **save sources; they do not semantically analyse, identify or group products with AI**. The seller creates and edits products from the saved source content. Uploading or pasting a Reel link alone does not promise a playable local video.
 
+In **Imports**, browse saved posts 25 at a time with **Previous** and **Next**. Each page shows its own media counts and the shop’s total saved posts. You can open a linked dress or correct a post from a later page. Refresh reads the current page from the catalogue database.
+
 Adding a saved post to an existing product adds its usable files together, skips duplicate files and observes the gallery/link limits. Review whether all files belong to that garment and remove unwanted attachments in the editor. A video-only source can enrich an existing product but cannot create a new product without a ready photo. Source-to-product links are stored and scoped to the shop. Retrying or re-importing an already linked pair does not restore media a seller later removed. A post can explicitly link to several products; each has a named Open action. This is manual organisation, not automatic multi-garment segmentation or product merge.
 
 ## Mac worker

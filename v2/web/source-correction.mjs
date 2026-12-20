@@ -3,7 +3,7 @@ import {canEditShop,requireShopEdit} from './permissions.mjs';
 import {$,escape,setError,toast,buttonBusy} from './dom.mjs';
 
 /** Correct only the source association. Product media and URLs are reviewed separately. */
-export function openSourceCorrection(source,fromProductId,context,{onSaved,onEditGallery}={}){
+export function openSourceCorrection(source,fromProductId,context,{onSaved,onEditGallery,sourcesPath='sources'}={}){
     if(!canEditShop(context))return ()=>{};
     const shop={id:context.shop.id},opener=document.activeElement,controller=new AbortController(),dialog=document.createElement('dialog');
     let disposed=false,loading=false,saving=false,complete=false,stale=false,products=[],currentSource=source;
@@ -24,10 +24,10 @@ export function openSourceCorrection(source,fromProductId,context,{onSaved,onEdi
     const load=async()=>{
         if(!current()||loading||saving||complete)return;loading=true;stale=true;setError(error,'');status.textContent='Checking the latest saved product links…';update();
         try{
-            const [sources,items]=await Promise.all([shopApi(shop,'sources',{signal:controller.signal}),shopApi(shop,'products',{signal:controller.signal})]);
+            const [sources,items]=await Promise.all([shopApi(shop,sourcesPath,{signal:controller.signal}),shopApi(shop,'products',{signal:controller.signal})]);
             if(!current())return;currentSource=(sources.sources||[]).find(item=>item.id===source.id)||null;products=items.products||[];
             const previous=target.value;target.innerHTML='<option value="">Choose a product</option>'+products.filter(product=>product.id!==fromProductId&&product.status!=='archived').map(product=>`<option value="${escape(product.id)}">${escape(product.title)}${currentSource?.productIds?.includes(product.id)?' · already linked':''}</option>`).join('');if([...target.options].some(option=>option.value===previous))target.value=previous;
-            stale=false;status.textContent=!currentSource?'This saved post is no longer available. Close this dialog and refresh Imports.':!associationPresent()?'This post is no longer associated with the original product. No correction is needed.':'Choose whether to remove or move the association.';
+            stale=false;status.textContent=!currentSource?'This post is no longer in the displayed results. Close this dialog and refresh Imports to find it again.':!associationPresent()?'This post is no longer associated with the original product. No correction is needed.':'Choose whether to remove or move the association.';
         }catch(failure){if(current()){setError(error,failure);status.textContent='Refresh saved links before trying again.';}}
         finally{loading=false;if(current())update();}
     };

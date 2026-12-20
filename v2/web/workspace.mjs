@@ -7,6 +7,7 @@ import { openSourceAttachment } from './source-attachment.mjs';
 import { openSourceCorrection } from './source-correction.mjs';
 import { createUploadBatch } from './upload-batch.mjs';
 import { createMediaSelection, mediaSelectionIssue, selectableMedia } from './media-selection.mjs';
+const importsPageState = new WeakMap();
 export async function renderMedia(root, context) {
     const selectedShopId = context.shop.id, assetsPath = 'assets?includeUsage=1', data = await shopApi(context.shop, assetsPath);
     if (!root.isConnected || context.shop?.id !== selectedShopId) return;
@@ -282,53 +283,120 @@ export async function renderMedia(root, context) {
     };
 }
 export async function renderImports(root, context) {
-    const editable = canEditShop(context), selectedShopId = context.shop.id;
+    const editable = canEditShop(context), selectedShopId = context.shop.id, selectedAccountId = context.accountId;
+    const PAGE_SIZE = 25;
+    let pageState = importsPageState.get(context);
+    if (!pageState || pageState.accountId !== selectedAccountId || pageState.shopId !== selectedShopId) { pageState = {accountId:selectedAccountId,shopId:selectedShopId,cursors:[null],index:0}; importsPageState.set(context,pageState); }
+    const current = () => !stopped && root.isConnected && sourceCardsHost?.isConnected && $('#source-cards',root) === sourceCardsHost && context.shop?.id === selectedShopId && context.accountId === selectedAccountId;
+    const sourcesPath = (cursor = pageState.cursors[pageState.index]) => { const query = new URLSearchParams({limit:String(PAGE_SIZE)}); if (cursor) query.set('cursor',cursor); return 'sources?' + query; };
+    const pageKey = () => pageState.index + ':' + (pageState.cursors[pageState.index] || '');
+    let pageInfo = {hasMore:false,nextCursor:null}, hasSourcePage = false, cursorProblem = false, lastPageRequest = null, pendingPage = null, pageIntent = 0;
     let jobs = [], worker = {}, sources = [], summary = { captured: 0, photos: 0, videos: 0, usable: 0 }, timer, stopped = false, loading = false;
     let loadPromise = null, queuedRefresh = null;
     const pendingJobs = new Set(), pendingSources = new Set(); let startingImport = false;
     let closeAttachment = null, closeCorrection = null;
-    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div>${editable ? '' : readOnlyNotice}<div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>${editable ? 'Bring in a collection.' : 'Saved import information'}</h2>${editable ? `<form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form>` : `<p class="muted">Review collected posts and import progress. An owner or editor can start or resume an import.</p><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p>`}</section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>${editable ? 'Turn a saved post into a piece.' : 'Saved Instagram posts'}</h2><p id="source-summary" class="muted"></p></div></div><div id="source-cards" class="source-cards"></div></section>`;
+    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div>${editable ? '' : readOnlyNotice}<div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>${editable ? 'Bring in a collection.' : 'Saved import information'}</h2>${editable ? `<form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form>` : `<p class="muted">Review collected posts and import progress. An owner or editor can start or resume an import.</p><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p>`}</section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><p id="import-status-error" class="form-error" role="alert" hidden></p><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>${editable ? 'Turn a saved post into a piece.' : 'Saved Instagram posts'}</h2><p id="source-summary" class="muted">Checking saved posts…</p></div></div><nav class="source-pagination" aria-label="Saved Instagram post pages"><button type="button" class="button secondary" id="source-page-previous" data-source-page="previous" disabled>Previous</button><span id="source-page-summary" class="helper" role="status" tabindex="-1">Opening saved posts…</span><button type="button" class="button secondary" id="source-page-next" data-source-page="next" disabled>Next</button></nav><p id="source-page-status" class="helper" role="status"></p><p id="source-page-error" class="form-error" role="alert" hidden></p><div class="source-page-recovery"><button type="button" class="button secondary" id="source-page-retry" hidden>Try again</button><button type="button" class="button secondary" id="source-page-reset" hidden>Start at first page</button></div><div id="source-cards" class="source-cards"><p class="helper" role="status">Loading saved posts…</p></div><nav class="source-pagination" aria-label="Saved Instagram post pages at end of page"><button type="button" class="button secondary" id="source-page-previous-bottom" data-source-page="previous" disabled>Previous</button><span id="source-page-summary-bottom" class="helper"></span><button type="button" class="button secondary" id="source-page-next-bottom" data-source-page="next" disabled>Next</button></nav></section>`;
+    const sourceCardsHost = $('#source-cards',root);
+    const quantity = (count,label) => `${count} ${label}${count === 1 ? '' : 's'}`;
     const jobState = job => ({ queued: 'Waiting to start', leased: 'Collecting content', collecting: 'Collecting content', processing: 'Checking media', blocked: 'Needs attention', complete: 'Ready for review', completed: 'Ready for review', partial: 'Partly ready', failed: 'Processing paused', cancelled: 'Stopped' }[job.status] || job.stage?.replaceAll('_', ' ') || job.status);
     const sourceCard = source => {
         const photo = source.photos?.find(asset => assetUrl(asset)), video = source.videos?.find(asset => assetUrl(asset));
         const linked = Array.isArray(source.products) ? source.products : [];
         const canAttach = editable && (photo || video) && context.products.some(product => product.status !== 'archived' && !linked.some(item => item.id === product.id));
         const open = linked.map(product => `<span class="source-association"><button type="button" class="button secondary small" data-source-open-product="${escape(product.id)}">Open ${escape(product.title)}${product.status === 'archived' ? ' (archived)' : ''}</button>${editable ? `<button type="button" class="quiet-link" data-source-correct="${escape(source.id)}" data-source-from="${escape(product.id)}" aria-label="Correct link to ${escape(product.title)}">Correct link</button>` : ''}</span>`).join('');
-        return `<article class="source-card">${mediaTile(photo || video)}<div><p class="eyebrow">${photo || video ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${open}${editable && photo && !linked.length ? `<button class="button secondary small" data-source-product="${escape(source.id)}">Create product</button>` : ''}${canAttach ? `<button type="button" class="quiet-link" data-source-attach="${escape(source.id)}">Add to existing product</button>` : ''}${!photo && !video ? '<span class="helper">Add a clean original image to use this post.</span>' : !photo && !linked.length ? '<span class="helper">Add this video to a product with its own photo cover.</span>' : ''}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`;
+        return `<article class="source-card" data-source-id="${escape(source.id)}">${mediaTile(photo || video)}<div><p class="eyebrow">${photo || video ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${open}${editable && photo && !linked.length ? `<button class="button secondary small" data-source-product="${escape(source.id)}">Create product</button>` : ''}${canAttach ? `<button type="button" class="quiet-link" data-source-attach="${escape(source.id)}">Add to existing product</button>` : ''}${!photo && !video ? '<span class="helper">Add a clean original image to use this post.</span>' : !photo && !linked.length ? '<span class="helper">Add this video to a product with its own photo cover.</span>' : ''}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`;
     };
-    const draw = () => {
+    const syncPageControls = () => {
+        if (!current()) return;
+        const busy = loading || pendingSources.size > 0;
+        $('#source-cards',root).setAttribute('aria-busy',String(loading));
+        for (const button of $$('[data-source-page="previous"]',root)) button.disabled = busy || pageState.index === 0;
+        for (const button of $$('[data-source-page="next"]',root)) button.disabled = busy || cursorProblem || !hasSourcePage || !pageInfo.hasMore;
+        const label = hasSourcePage ? `Page ${pageState.index + 1} · ${sources.length} ${sources.length === 1 ? 'post' : 'posts'}` : 'Saved posts';
+        $('#source-page-summary',root).textContent = loading ? `Opening page ${(pendingPage ?? pageState.index) + 1}…` : label;
+        $('#source-page-summary-bottom',root).textContent = loading ? 'Loading…' : label;
+        $('#refresh-imports',root).disabled = loading;
+        $('#source-page-retry',root).disabled = loading;
+        $('#source-page-reset',root).disabled = loading;
+        for (const button of $$('[data-source-open-product],[data-source-correct],[data-source-attach],[data-source-product]',root)) button.disabled = busy || cursorProblem;
+    };
+    const drawJobs = () => {
         const online = worker.online === true;
         $('#import-worker-status', root).textContent = online ? 'The importer is ready.' : 'The importer is currently offline. Your request can wait safely in the queue.';
         $('#import-jobs', root).innerHTML = jobs.map(job => `<article class="import-job"><div><strong>${escape(jobState(job))}</strong><small>${escape(job.stage?.replaceAll('_', ' ') || 'Instagram import')}</small></div><p>${Number(job.progress?.saved || 0)} posts saved · ${Number(job.progress?.usable || 0)} usable sources${job.progress?.drafts !== undefined ? ' · ' + Number(job.progress.drafts) + ' drafts' : ''}</p>${job.error?.message ? `<p class="soft-note">${escape(job.error.message)}</p>` : ''}${editable && ['blocked', 'partial', 'failed'].includes(job.status) ? `<button class="button secondary small" data-resume-job="${escape(job.id)}" ${pendingJobs.has(job.id) ? 'disabled' : ''}>Resume import</button><p class="helper">Continue this request using its saved content. Completed uploads and product edits stay saved.</p>` : ''}${editable && ['queued', 'leased', 'collecting', 'processing', 'blocked', 'partial'].includes(job.status) ? `<button class="quiet-link" data-cancel-job="${escape(job.id)}" ${pendingJobs.has(job.id) ? 'disabled' : ''}>Stop import</button>` : ''}</article>`).join('') || '<div class="quiet-empty"><span>' + icon('imports') + '</span><p>Your import progress will appear here.</p><small>Saved media stays available if a later step pauses.</small></div>';
-        $('#source-summary', root).textContent = `${summary.captured || 0} posts saved · ${summary.usable || 0} with usable photos · ${summary.videos || 0} videos`;
+    };
+    const drawSources = () => {
+        if (!hasSourcePage || !current()) return;
+        const total = Number.isSafeInteger(summary.totalCaptured) ? `${quantity(summary.totalCaptured,'saved post')} in this shop. ` : '';
+        $('#source-summary', root).textContent = summary.scope === 'page' ? `${total}This page: ${quantity(sources.length,'post')} · ${quantity(summary.photos || 0,'photo')} · ${quantity(summary.videos || 0,'video')} · ${quantity(summary.usable || 0,'post')} with usable photos.` : `Showing ${quantity(sources.length,'post')} on this page. Additional counts are unavailable.`;
         $('#source-cards', root).innerHTML = sources.map(sourceCard).join('') || emptyState('Your source content will appear here.', 'You can also add photos and videos directly from Media.');
         enableImageFallback($('#source-cards', root));
+        syncPageControls();
     };
-    const load = ({afterCurrent = false} = {}) => {
-        if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return Promise.resolve();
+    const draw = () => { if (!current()) return; drawJobs(); drawSources(); };
+    const load = ({afterCurrent = false,targetIndex = pageState.index,cursor = pageState.cursors[targetIndex] || null,reset = false} = {}) => {
+        if (!current()) return Promise.resolve(false);
         if (loadPromise) {
             if (!afterCurrent) return loadPromise;
             if (!queuedRefresh) queuedRefresh = loadPromise.then(() => { queuedRefresh = null; return load(); });
             return queuedRefresh;
         }
+        const requested = {targetIndex,cursor,reset};
+        if (reset || targetIndex !== pageState.index || cursor !== (pageState.cursors[pageState.index] || null)) pageIntent++;
+        lastPageRequest = requested; loading = true; pendingPage = targetIndex;
+        $('#source-page-status',root).textContent = `Loading page ${targetIndex + 1}…${hasSourcePage ? ` Page ${pageState.index + 1} remains shown until it is ready.` : ''}`; syncPageControls();
         loadPromise = (async () => {
-            loading = true;
             try {
-                const [a, b] = await Promise.all([shopApi({id: selectedShopId}, 'imports'), shopApi({id: selectedShopId}, 'sources')]);
-                if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
-                jobs = (a.jobs || []).filter(job => job.kind === 'instagram_import');
-                worker = a.worker || {};
-                sources = b.sources || [];
-                summary = b.summary || summary;
-                draw();
-            } catch (error) {
-                if (!stopped && root.isConnected) setError($('#import-error', root), error);
-            } finally { loading = false; }
-        })().finally(() => { loadPromise = null; });
+                const [jobResult,sourceResult] = await Promise.allSettled([shopApi({id:selectedShopId},'imports'),shopApi({id:selectedShopId},sourcesPath(cursor))]);
+                if (!current()) return false;
+                if (jobResult.status === 'fulfilled') {
+                    jobs = (jobResult.value.jobs || []).filter(job=>job.kind === 'instagram_import'); worker = jobResult.value.worker || {};
+                    setError($('#import-status-error',root),''); drawJobs();
+                } else {
+                    setError($('#import-status-error',root),'Import progress could not be refreshed. Saved posts are still available below. Try Refresh.');
+                    if ([403,404].includes(jobResult.reason?.status)) { await context.refreshShop().catch(()=>{}); if (!current()) return false; }
+                }
+                try {
+                    if (sourceResult.status === 'rejected') throw sourceResult.reason;
+                    const b = sourceResult.value;
+                    if (!Array.isArray(b.sources) || b.sources.length > PAGE_SIZE || typeof b.pageInfo?.hasMore !== 'boolean' || b.pageInfo.hasMore && (typeof b.pageInfo.nextCursor !== 'string' || !b.pageInfo.nextCursor)) throw Error('Saved post paging could not be verified. Try again.');
+                    if (reset) pageState.cursors = [null];
+                    else if (pageState.cursors[targetIndex] !== cursor) { pageState.cursors.splice(targetIndex); pageState.cursors[targetIndex] = cursor; }
+                    pageState.index = targetIndex;
+                    sources = b.sources; summary = b.summary || {}; pageInfo = {hasMore:b.pageInfo.hasMore,nextCursor:b.pageInfo.hasMore ? b.pageInfo.nextCursor : null};
+                    hasSourcePage = true; cursorProblem = false;
+                    setError($('#source-page-error',root),''); $('#source-page-retry',root).hidden = true; $('#source-page-reset',root).hidden = true;
+                    $('#source-page-status',root).textContent = 'Oldest saved posts first · up to 25 per page.';
+                    drawSources(); return true;
+                } catch (error) {
+                    if (current()) {
+                        cursorProblem = ['invalid_source_cursor','source_cursor_stale'].includes(error.code);
+                        setError($('#source-page-error',root),cursorProblem ? 'Saved post paging changed. Start at the first page, or use Previous to return to a visited page.' : error);
+                        $('#source-page-reset',root).hidden = !cursorProblem;
+                        $('#source-page-retry',root).hidden = cursorProblem;
+                        $('#source-page-status',root).textContent = hasSourcePage ? `Page ${pageState.index + 1} remains shown. ${cursorProblem ? 'Choose a saved page or start again.' : 'Try again to continue.'}` : 'Saved posts could not be loaded. Try again.';
+                        if ([403,404].includes(error.status)) await context.refreshShop().catch(()=>{});
+                    }
+                    return false;
+                }
+            } finally { loading = false; pendingPage = null; if (current()) syncPageControls(); }
+        })().finally(()=>{loadPromise=null;});
         return loadPromise;
     };
     await load();
-    $('#refresh-imports', root).onclick = load;
+    if (!current()) return;
+    $('#refresh-imports',root).onclick = () => load();
+    $('#source-page-retry',root).onclick = () => load(lastPageRequest || {});
+    $('#source-page-reset',root).onclick = () => load({targetIndex:0,cursor:null,reset:true});
+    const pageClick = async event => {
+        const button = event.target.closest('[data-source-page]'); if (!button || button.disabled || loading || !current()) return;
+        const next = button.dataset.sourcePage === 'next';
+        const targetIndex = next ? pageState.index + 1 : pageState.index - 1;
+        if (targetIndex < 0 || next && (!pageInfo.hasMore || !pageInfo.nextCursor)) return;
+        const loaded = await load({targetIndex,cursor:next ? pageInfo.nextCursor : pageState.cursors[targetIndex]});
+        if (loaded && current()) { $('.saved-source-section',root)?.scrollIntoView({block:'start',behavior:'instant'}); $('#source-page-summary',root).focus({preventScroll:true}); }
+    };
+    root.addEventListener('click',pageClick);
     const importForm = $('#instagram-import-form', root);
     if (importForm) importForm.onsubmit = async (event) => { event.preventDefault(); const form = event.currentTarget; if (startingImport || !form.reportValidity()) return; startingImport = true; const button = $('#start-import', root); buttonBusy(button, true, 'Adding to queue…'); setError($('#import-error', root), ''); try {
         if (!await requireShopEdit(context) || stopped || !root.isConnected) return;
@@ -372,19 +440,23 @@ export async function renderImports(root, context) {
     }
         const open = event.target.closest('[data-source-open-product]');
         if (open) {
+            if (loading || cursorProblem || !current()) return;
+            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
             buttonBusy(open, true, 'Opening…');
-            try { const result = await shopApi(context.shop, 'products/' + encodeURIComponent(open.dataset.sourceOpenProduct)); if (!stopped && root.isConnected && context.shop?.id === selectedShopId) { if (canEditShop(context)) openProductEditor(result.product, context); else openProductDetails(result.product); } }
+            try { const result = await shopApi({id:selectedShopId}, 'products/' + encodeURIComponent(open.dataset.sourceOpenProduct)); if (origin()) { if (canEditShop(context)) openProductEditor(result.product, context,{isOriginCurrent:origin}); else openProductDetails(result.product); } }
             catch (error) { if (!stopped) setError($('#import-error', root), error); }
             finally { buttonBusy(open, false); }
             return;
         }
         const correct = event.target.closest('[data-source-correct]');
         if (correct) {
-            if (!await requireShopEdit(context) || stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
+            if (loading || cursorProblem || !current()) return;
+            if (!await requireShopEdit(context) || loading || cursorProblem || !current()) return;
             const source = sources.find(item => item.id === correct.dataset.sourceCorrect);
             if (!source) return;
             closeCorrection?.({force:true});
             closeCorrection = openSourceCorrection(source, correct.dataset.sourceFrom, context, {
+                sourcesPath:sourcesPath(),
                 onSaved: async () => { if (!stopped && root.isConnected && context.shop?.id === selectedShopId) await load({afterCurrent:true}); },
                 onEditGallery: async id => {
                     if (stopped || context.shop?.id !== selectedShopId) return;
@@ -399,7 +471,8 @@ export async function renderImports(root, context) {
             return;
         }
         const attach = event.target.closest('[data-source-attach]');
-        if (attach && await requireShopEdit(context)) {
+        if (attach && !loading && !cursorProblem && current() && await requireShopEdit(context)) {
+            if (loading || cursorProblem || !current()) return;
             const source = sources.find(item => item.id === attach.dataset.sourceAttach);
             if (source) {
                 closeAttachment?.({force:true});
@@ -413,13 +486,13 @@ export async function renderImports(root, context) {
                     if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
                     toast(result.reused ? 'This post is already linked. Your product edits stay saved.' : 'Saved media added to the product draft. Review it before publishing.');
                     openProductEditor(result.product, context);
-                });
+                },{sourcesPath:sourcesPath()});
             }
             return;
         }
         const create = event.target.closest('[data-source-product]'); if (create) {
         const source = sources.find(item => item.id === create.dataset.sourceProduct);
-        if (!source || pendingSources.has(source.id)) return; pendingSources.add(source.id);
+        if (!source || loading || cursorProblem || !current() || pendingSources.has(source.id)) return; pendingSources.add(source.id); syncPageControls();
         buttonBusy(create, true, 'Creating draft…');
         try {
             if (!await requireShopEdit(context) || stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
@@ -437,13 +510,13 @@ export async function renderImports(root, context) {
             if (!stopped && root.isConnected) { setError($('#import-error', root), error); if (error.status === 409) await load(); }
         }
         finally {
-            pendingSources.delete(source.id); buttonBusy(create, false);
+            pendingSources.delete(source.id); buttonBusy(create, false); if (current()) syncPageControls();
         }
     } });
     const poll = async () => { await load(); if (!stopped)
         timer = setTimeout(poll, 7000); };
     timer = setTimeout(poll, 7000);
-    return () => { stopped = true; clearTimeout(timer); closeAttachment?.({force:true}); closeCorrection?.({force:true}); };
+    return () => { stopped = true; clearTimeout(timer); root.removeEventListener('click',pageClick); closeAttachment?.({force:true}); closeCorrection?.({force:true}); };
 }
 export async function renderSettings(root, context) {
     const selectedShopId = context.shop.id;

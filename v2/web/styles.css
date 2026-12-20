@@ -136,3 +136,16 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
   #media-usage-summary { font-size: 10px; line-height: 1.5; }
   .media-usage-note { font-size: 11px; }
 }
+/* Saved Instagram posts are read in bounded pages, independently of import progress. */
+.source-pagination { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 12px; margin: 18px 0 8px; }
+.source-pagination .button { min-height: 44px; }
+.source-pagination .helper { text-align: center; overflow-wrap: anywhere; }
+.source-page-recovery { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 15px; }
+.source-page-recovery [hidden] { display: none; }
+#source-page-error { margin-top: 10px; }
+.saved-source-section { scroll-margin-top: 88px; }
+@media (max-width: 650px) {
+  .source-pagination { gap: 8px; }
+  .source-pagination .button { padding: 9px 12px; font-size: 12px; }
+  .source-pagination .helper { font-size: 11px; line-height: 1.5; }
+}
