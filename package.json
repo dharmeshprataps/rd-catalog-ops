@@ -7,6 +7,7 @@
     "v2:dev": "node v2/dev/server.mjs",
     "v2:worker": "node v2/worker/run.mjs",
     "v2:prepare": "node scripts/prepare-v2.mjs",
+    "v2:e2e": "npm --prefix v2/e2e test",
     "v2:test": "node --test v2/tests/*.test.mjs",
     "intake": "node scripts/catalog.mjs intake",
     "review": "node scripts/catalog.mjs review",

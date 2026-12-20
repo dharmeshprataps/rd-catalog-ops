@@ -8,3 +8,6 @@ dist/
 !.env.example
 platform/hosted/public/
 platform/hosted/server/
+
+# Playwright runner dependencies. Reports and traces go under workspace/.
+v2/e2e/node_modules/
