@@ -1,8 +1,11 @@
 /** One publication predicate shared by the seller checklist and publish command. */
+export function hasPublishableProductDetails(title,readyPhotoCover) {
+ return Boolean(String(title||'').trim() && readyPhotoCover);
+}
 export function assessPublicationReadiness(snapshot) {
  const shop=snapshot.shop||{},products=snapshot.products||[];
  const named=Boolean(String(shop.name||'').trim()),contact=/^[1-9]\d{7,14}$/.test(shop.whatsappNumber||'');
- const missingCovers=products.filter(product=>!String(product.title||'').trim()||!(product.media||[]).some(asset=>asset.id===product.coverAssetId&&asset.kind==='photo'&&asset.validationStatus==='ready'));
+ const missingCovers=products.filter(product=>!hasPublishableProductDetails(product.title,(product.media||[]).some(asset=>asset.id===product.coverAssetId&&asset.kind==='photo'&&asset.validationStatus==='ready')));
  const invalidBranding=['logo','hero'].filter(kind=>shop[kind+'AssetId']&&!(shop[kind]?.id===shop[kind+'AssetId']&&shop[kind]?.kind==='photo'&&shop[kind]?.validationStatus==='ready'));
  const checks=[
   {id:'shop_name',label:'Shop name',complete:named,detail:named?'Your shop has a name.':'Give customers a name to recognise.',actions:[{view:'settings',field:'name',label:'Add shop name'}]},

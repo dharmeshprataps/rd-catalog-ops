@@ -334,6 +334,13 @@ export async function startSeller(root) {
         try {
             if (!await refreshShop() || epoch !== run || !canEditShop(context) || context.shop?.id !== selectedShopId) return;
             const selected = {id: selectedShopId}, draftVersion = context.shop.draftVersion;
+            const comparison = view === 'website' && context.publicationChanges;
+            if (comparison && comparison.version !== null && comparison.version !== draftVersion) {
+                await comparison.refresh();
+                if (epoch === run && context.shop?.id === selectedShopId)
+                    toast('Your shop changed. Review the dress comparison, then publish.');
+                return;
+            }
             const {readiness} = await shopApi(selected, 'readiness');
             if (epoch !== run || !canEditShop(context) || context.shop?.id !== selectedShopId) return;
             if (!readiness.canPublish) { toast('An owner or editor can publish this website.'); return; }

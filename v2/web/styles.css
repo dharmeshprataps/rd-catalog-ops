@@ -264,3 +264,11 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 .draft-merge-dialog [data-dress-pair] { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .draft-merge-dialog [data-dress-pair] .media-visual { height: 96px; }
 #recover-draft-merge[hidden] { display: none; }
+
+.publication-changes { margin-bottom: 1.25rem; padding: 1.25rem; overflow-wrap: anywhere; }
+.publication-changes h2 { margin: 0 0 .75rem; }
+.publication-changes .quiet-link, .publication-changes summary { min-height: 44px; }
+.publication-change-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: .75rem; }
+.publication-change-lists summary { padding: .7rem 0; font-weight: 600; cursor: pointer; }
+.publication-change-lists ul { margin: 0; padding-left: 1.5rem; }
+.publication-change-lists li { margin-bottom: .35rem; }

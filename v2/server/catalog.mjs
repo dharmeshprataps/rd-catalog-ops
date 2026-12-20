@@ -6,6 +6,7 @@ import {assetView,uploadAsset} from './media.mjs';
 import {isShopAddress,SHOP_ADDRESS_MAX} from '../shared/shop-address.mjs';
 import {shopView,readCollections,draftSnapshot,publishSnapshot,publicationHistory} from './storefront.mjs';
 import {readProduct,readProducts} from './product-reads.mjs';
+import {publicationChanges} from './publication-changes.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementData,defaultMeasurements} from './measurements.mjs';
 import {photoDescription,photoDescriptionView} from './photo-descriptions.mjs';
@@ -157,6 +158,7 @@ export async function handleCatalog(request,env,user,shopId,tail=''){
  }
  if(path==='preview'&&method==='GET')return json({storefront:await draftSnapshot(env,shop),draftVersion:shop.draft_version});
  if(path==='publish'&&method==='POST')return json(await publishSnapshot(env,user,shop,await editData()));
+ if(path==='publication-changes'&&method==='GET')return json({changes:await publicationChanges(env,shop,user.id)});
  if(path==='publications'&&method==='GET')return json({publications:await publicationHistory(env,shop.id)});
  if(path==='publications/rollback'&&method==='POST')return json(await publishSnapshot(env,user,shop,await editData(),{restore:true}));
  fail(404,'This catalogue action was not found.','not_found');
