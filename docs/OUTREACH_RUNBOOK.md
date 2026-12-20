@@ -46,6 +46,13 @@ The prospect link is an independent sample, with source attribution and unconfir
 
 Seller sign-up and confirmation of commercial facts can happen after the outreach conversation. Preparing a demo does not verify the seller's identity or grant them control of an existing shop. Never infer ownership from an Instagram handle alone.
 
+For the pilot, the studio assists the retailer through handover on their phone:
+
+1. Confirm the shop the retailer manages, their account email and the business WhatsApp number. Check for an existing workspace first.
+2. Have them sign in to the intended shop or create their own private shop. An existing shop needs an appropriate membership. The seller sets their own password.
+3. Reuse approved originals or import into the correct workspace. Review the first dress, gallery and cover in private preview together.
+4. Have the retailer publish, open the customer link and inspect the dress-specific WhatsApp message and destination. The handover is complete when the retailer can add the next dress themselves.
+
 ## Trigger boundary
 
 This is the first step of our outreach workflow, not an Instagram DM watcher. Register a prospect with the preparation command whenever beginning authorized outreach. Messages sent manually outside the workflow cannot automatically trigger preparation. Sending requires the explicit option described below.
