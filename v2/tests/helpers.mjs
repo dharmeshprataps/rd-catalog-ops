@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFile} from 'node:fs/promises';
 import {handleAuthRequest} from '../server/auth.mjs';
@@ -18,3 +19,22 @@ export async function fixture(t){
  return{db,DB,env,objects,bucket,request,call,cookies,signup,options,now:()=>time,setTime:value=>{time=value;}};
 }
 export function mergeCookies(...headers){const values=new Map();for(const header of headers)for(const value of header.split(';')){const index=value.indexOf('=');if(index<1)continue;const name=value.slice(0,index).trim(),content=value.slice(index+1);if(content)values.set(name,content);else values.delete(name);}return [...values].map(([name,value])=>`${name}=${value}`).join('; ');}
+
+export function seedCapacity(f,{assets=1000,products=500}={}){
+ const stamp='2026-12-20T10:00:00.000Z',assetIds=[],productIds=[];
+ const insertAsset=f.db.prepare("INSERT INTO v2_assets(id,shop_id,object_key,sha256,kind,mime_type,byte_size,provenance,validation_status,created_at) VALUES(?,?,?,?,?,?,100,'seller_upload','ready',?)"),insertProduct=f.db.prepare('INSERT INTO v2_products(id,shop_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)'),link=f.db.prepare('INSERT INTO v2_product_media(product_id,asset_id,position) VALUES(?,?,?)');
+ f.db.exec('BEGIN');
+ try{
+  for(let index=0;index<assets;index++){
+   const id=randomUUID(),digest=index.toString(16).padStart(64,'0'),video=index>=24&&index<36;
+   insertAsset.run(id,f.shop.id,`v2/${f.shop.id}/assets/${digest}`,digest,video?'video':'photo',video?'video/mp4':'image/png',stamp);assetIds.push(id);
+  }
+  for(let index=0;index<products;index++){
+   const id=randomUUID(),title=('Product '+String(index).padStart(3,'0')+' '+ 'x'.repeat(180)).slice(0,180);
+   insertProduct.run(id,f.shop.id,title,index%2?'active':'draft',stamp,stamp);productIds.push(id);
+   for(let position=0;position<Math.min(36,assetIds.length);position++)link.run(id,assetIds[position],position);
+  }
+  f.db.exec('COMMIT');
+ }catch(error){f.db.exec('ROLLBACK');throw error;}
+ return{assetIds,productIds};
+}

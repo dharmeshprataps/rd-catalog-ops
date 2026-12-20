@@ -6,17 +6,10 @@ import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementsView} from './measurements.mjs';
 import {isShopAddress} from '../shared/shop-address.mjs';
 import {galleryMediaView} from './photo-descriptions.mjs';
+import {readProducts} from './product-reads.mjs';
+export {readProducts, productView} from './product-reads.mjs';
 
 export const shopView=row=>({id:row.id,slug:row.slug,name:row.name,instagramHandle:row.instagram_handle,whatsappNumber:row.whatsapp_number,description:row.description,logoAssetId:row.logo_asset_id,heroAssetId:row.hero_asset_id,draftVersion:row.draft_version,publishedRevisionId:row.published_revision_id,createdAt:row.created_at,updatedAt:row.updated_at});
-const parseArray=value=>{try{const result=JSON.parse(value);return Array.isArray(result)?result:[];}catch{return[];}};
-export function productView(row,assets=[],{published=false}={}){
- const media=assets.filter(asset=>asset.product_id===row.id&&(!published||asset.validation_status==='ready')).map(asset=>galleryMediaView({...assetView(asset),position:asset.position,altText:asset.alt_text}));
- return{id:row.id,title:row.title,description:row.description,priceMinor:row.price_on_request?null:row.price_minor,currency:row.currency,priceOnRequest:Boolean(row.price_on_request),sizes:parseArray(row.sizes_json),colour:row.colour,fabric:row.fabric,work:row.work,availability:row.availability,status:row.status,sortOrder:row.sort_order,version:row.version,coverAssetId:row.cover_asset_id,reelUrls:parseArray(row.reel_urls_json),measurements:measurementsView(row.measurements_json),media,createdAt:row.created_at,updatedAt:row.updated_at};
-}
-export async function readProducts(env,shopId,{published=false}={}){
- const [rows,assets]=await Promise.all([all(env,`SELECT p.*,m.data_json AS measurements_json FROM v2_products p LEFT JOIN v2_product_measurements m ON m.product_id=p.id WHERE p.shop_id=?${published?" AND p.status='active'":''} ORDER BY p.sort_order,p.created_at,p.id LIMIT 501`,shopId),all(env,'SELECT a.*,m.product_id,m.position,m.alt_text FROM v2_product_media m JOIN v2_products p ON p.id=m.product_id JOIN v2_assets a ON a.id=m.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? ORDER BY m.position,a.id',shopId)]);
- if(rows.length>500)fail(429,'This shop has reached its 500-product allowance.','product_limit');return rows.map(row=>productView(row,assets,{published}));
-}
 export async function readCollections(env,shopId,{allowedProductIds=null}={}){
  const [rows,links]=await Promise.all([all(env,'SELECT * FROM v2_collections WHERE shop_id=? ORDER BY sort_order,created_at,id LIMIT 101',shopId),all(env,'SELECT cp.* FROM v2_collection_products cp JOIN v2_collections c ON c.id=cp.collection_id JOIN v2_products p ON p.id=cp.product_id AND p.shop_id=c.shop_id WHERE c.shop_id=? ORDER BY cp.position,cp.product_id',shopId)]);
  if(rows.length>100)fail(429,'This shop has reached its collection allowance.','collection_limit');
@@ -38,6 +31,19 @@ export async function draftSnapshot(env,shop,{requirePublishable=false}={}){
 export function snapshotAssetIds(snapshot){
  return [...new Set([snapshot.shop.logo?.id,snapshot.shop.hero?.id,...snapshot.products.flatMap(product=>product.media.map(asset=>asset.id)),...snapshot.collections.map(collection=>collection.cover?.id)].filter(Boolean))];
 }
+export async function publicationHistory(env, shopId) {
+ const rows = await all(env, `SELECT id, revision, created_at AS createdAt,
+    CASE WHEN json_valid(snapshot_json) THEN
+      CASE WHEN json_type(snapshot_json, '$.products') = 'array'
+        THEN json_array_length(snapshot_json, '$.products') END
+    END AS productCount
+    FROM v2_publications WHERE shop_id=? ORDER BY revision DESC LIMIT 50`, shopId);
+ if (rows.some(row => row.productCount === null)) {
+   fail(503, 'The saved publication history could not be read.', 'invalid_publication');
+ }
+ return rows;
+}
+
 export async function publishSnapshot(env,user,shop,data,{restore=false}={}){
  objectKeys(data,restore?['publicationId','expectedVersion']:['expectedVersion']);positiveVersion(data.expectedVersion);if(data.expectedVersion!==shop.draft_version)fail(409,'Your shop changed. Refresh before publishing.','version_conflict');
  let snapshot,restoredFrom;

@@ -64,3 +64,23 @@ test('the main entry follows the bound publication and carries only unambiguous 
  assert.deepEqual(snapshot.legacyProductIds,{[alias]:f.product.id});
  assert.equal(JSON.stringify(snapshot).includes(draft.id),false);
 });
+
+test('history returns only scalar metadata for the latest fifty saved snapshots',async t=>{
+ const f=await context(t),stamp='2026-12-20T12:00:00.000Z';
+ const insert=f.db.prepare('INSERT INTO v2_publications(id,shop_id,revision,snapshot_json,content_hash,published_by,created_at) VALUES(?,?,?,?,?,?,?)');
+ for(let revision=1;revision<=51;revision++){
+   const snapshot=JSON.stringify({products:Array.from({length:revision%3},()=>({description:'x'.repeat(4096)}))});
+   insert.run(crypto.randomUUID(),f.shop.id,revision,snapshot,'fixture',f.user.id,stamp);
+ }
+ const prepare=f.DB.prepare;
+ f.DB.prepare=sql=>{
+   const stmt=prepare(sql),all=stmt.all;
+   stmt.all=async()=>{const result=await all();assert.ok(result.results.every(row=>!Object.hasOwn(row,'snapshot_json')),'history loaded snapshot bodies');return result;};
+   return stmt;
+ };
+ const {publications}=await(await f.call('publications')).json();
+ assert.deepEqual(publications.map(p=>[p.revision,p.productCount]),Array.from({length:50},(_,i)=>[51-i,(51-i)%3]));
+ assert.deepEqual(Object.keys(publications[0]).sort(),['createdAt','id','productCount','revision']);
+ f.db.prepare("UPDATE v2_publications SET snapshot_json='{}' WHERE shop_id=? AND revision=51").run(f.shop.id);
+ await assert.rejects(f.call('publications'),error=>error.status===503&&error.code==='invalid_publication');
+});

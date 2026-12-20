@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
-import {fixture} from './helpers.mjs';
+import {fixture,seedCapacity} from './helpers.mjs';
 import {handleV2} from '../server/app.mjs';
 import {putAsset} from '../server/media.mjs';
 import {png,mp4} from './media-fixtures.mjs';
@@ -151,24 +150,6 @@ test('one usage statement cannot mix a later title or gallery removal into an ea
  assert.deepEqual((await f.usage())[0].productUsage,[]);
 });
 
-function seedCapacity(f,{assets=1000,products=500}={}){
- const stamp='2026-12-20T10:00:00.000Z',assetIds=[],productIds=[];
- const insertAsset=f.db.prepare("INSERT INTO v2_assets(id,shop_id,object_key,sha256,kind,mime_type,byte_size,provenance,validation_status,created_at) VALUES(?,?,?,?,?,?,100,'seller_upload','ready',?)"),insertProduct=f.db.prepare('INSERT INTO v2_products(id,shop_id,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?)'),link=f.db.prepare('INSERT INTO v2_product_media(product_id,asset_id,position) VALUES(?,?,?)');
- f.db.exec('BEGIN');
- try{
-  for(let index=0;index<assets;index++){
-   const id=randomUUID(),digest=index.toString(16).padStart(64,'0'),video=index>=24&&index<36;
-   insertAsset.run(id,f.shop.id,`v2/${f.shop.id}/assets/${digest}`,digest,video?'video':'photo',video?'video/mp4':'image/png',stamp);assetIds.push(id);
-  }
-  for(let index=0;index<products;index++){
-   const id=randomUUID(),title=('Product '+String(index).padStart(3,'0')+' '+ 'x'.repeat(180)).slice(0,180);
-   insertProduct.run(id,f.shop.id,title,index%2?'active':'draft',stamp,stamp);productIds.push(id);
-   for(let position=0;position<Math.min(36,assetIds.length);position++)link.run(id,assetIds[position],position);
-  }
-  f.db.exec('COMMIT');
- }catch(error){f.db.exec('ROLLBACK');throw error;}
- return{assetIds,productIds};
-}
 
 test('the supported 1000-file, 500-product and 18000-link library uses one bounded usage read without repeated SQL titles',async t=>{
  const f=await setup(t),{assetIds,productIds}=seedCapacity(f),prepare=f.DB.prepare,reads=[];let usageRecords=[];
