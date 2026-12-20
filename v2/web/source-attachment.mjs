@@ -1,8 +1,10 @@
+import {canEditShop,requireShopEdit} from './permissions.mjs';
 import {shopApi} from './api.mjs';
 import {$,escape,mediaTile,setError,toast,buttonBusy,enableImageFallback} from './dom.mjs';
 
 /** The seller chooses a target; no garment identity or commercial facts are inferred. */
 export function openSourceAttachment(source,context,onSaved){
+ if(!canEditShop(context))return ()=>{};
  const shop={...context.shop},dialog=document.createElement('dialog');dialog.className='editor-dialog source-attachment-dialog';dialog.style.width='min(640px, calc(100vw - 24px))';dialog.style.padding='24px';
  let disposed=false,saving=false,products=[];const controller=new AbortController(),opener=document.activeElement;
  const files=[...(source.photos||[]),...(source.videos||[])];
@@ -18,7 +20,7 @@ export function openSourceAttachment(source,context,onSaved){
  $('[data-close-source-attachment]',dialog).onclick=()=>close();dialog.addEventListener('cancel',event=>{event.preventDefault();close();});$('[data-refresh-source-products]',dialog).onclick=load;
  form.onsubmit=async event=>{
   event.preventDefault();if(saving||!form.reportValidity())return;const product=products.find(item=>item.id===select.value);if(!product)return;saving=true;buttonBusy(submit,true,'Adding…');select.disabled=true;setError(error,'');
-  try{const result=await shopApi(shop,`sources/${encodeURIComponent(source.id)}/attach`,{method:'POST',data:{productId:product.id,expectedVersion:product.version}});if(disposed||context.shop.id!==shop.id)return;saving=false;close();try{await onSaved(result);}catch{toast('The media was saved. Refresh Collection to review the product.');}}
+  try{if(!await requireShopEdit(context)||disposed||!dialog.isConnected||context.shop?.id!==shop.id)return;const result=await shopApi(shop,`sources/${encodeURIComponent(source.id)}/attach`,{method:'POST',data:{productId:product.id,expectedVersion:product.version}});if(disposed||context.shop.id!==shop.id)return;saving=false;close();try{await onSaved(result);}catch{toast('The media was saved. Refresh Collection to review the product.');}}
   catch(failure){if(!disposed)setError(error,failure);}
   finally{saving=false;if(!disposed){buttonBusy(submit,false);select.disabled=!products.length;}}
  };

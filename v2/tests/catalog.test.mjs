@@ -46,3 +46,17 @@ test('cross-origin mutations and arbitrary media links never become catalogue da
  for(const data of [{title:'Bad',media:[{assetId:'https://evil.invalid/private.png'}]},{title:'Bad',reelUrls:['https://evil.invalid/reel/ABC123/']},{title:'Bad',ownerId:'someone-else'},{title:'Bad',priceOnRequest:false,priceMinor:-1}])await assert.rejects(f.call('products','POST',data),error=>error.status===400);
  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM v2_products').get().count,0);
 });
+
+test('private shop reads and settings saves include the acting role while the storefront preview omits it',async t=>{
+ const f=await context(t);
+ const owner=await(await f.call()).json();
+ assert.equal(owner.shop.membershipRole,'owner');
+ f.db.prepare("UPDATE v2_memberships SET role='editor' WHERE shop_id=? AND account_id=?").run(f.shop.id,f.user.id);
+ const saved=await(await f.call('','PATCH',{name:'Retitled catalogue',expectedVersion:owner.shop.draftVersion})).json();
+ assert.equal(saved.shop.membershipRole,'editor');
+ f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=? AND account_id=?").run(f.shop.id,f.user.id);
+ assert.equal((await(await f.call()).json()).shop.membershipRole,'viewer');
+ const preview=await(await f.call('preview')).json();
+ assert.equal(preview.storefront.shop.name,'Retitled catalogue');
+ assert.equal(Object.hasOwn(preview.storefront.shop,'membershipRole'),false);
+});

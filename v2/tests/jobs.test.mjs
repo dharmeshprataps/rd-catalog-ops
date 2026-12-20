@@ -211,3 +211,61 @@ test('simultaneous resume requests for two stopped imports queue exactly one',as
  const f=await setup(t),one=await f.create();f.db.prepare("UPDATE v2_jobs SET status='failed' WHERE id=?").run(one.id);const two=await f.create();f.db.prepare("UPDATE v2_jobs SET status='blocked' WHERE id=?").run(two.id);
  const responses=await Promise.all([one,two].map(job=>f.seller(`imports/${job.id}/retry`,{method:'POST',data:{}})));assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);assert.equal(f.db.prepare("SELECT COUNT(*) n FROM v2_jobs WHERE kind='instagram_import' AND status='queued'").get().n,1);
 });
+
+test('import reads remain available to viewers while all three seller commands require edit permission',async t=>{
+ const f=await setup(t);
+ const setRole=role=>f.db.prepare('UPDATE v2_memberships SET role=? WHERE shop_id=? AND account_id=?').run(role,f.shop.id,f.user.id);
+ setRole('editor');
+ const requestId=randomUUID(),queued=await f.create({requestId});
+ await f.claim();
+ setRole('viewer');
+ const state=()=>f.db.prepare('SELECT * FROM v2_jobs WHERE shop_id=? ORDER BY id').all(f.shop.id);
+ const before=state();
+ assert.equal((await f.seller('imports')).status,200);
+ assert.equal((await f.seller('imports/'+queued.id)).status,200);
+ assert.equal((await f.seller('sources')).status,200);
+ for(const [tail,data] of [
+  ['imports',{profileUrl:'https://www.instagram.com/sample_boutique/',limit:30,requestId}],
+  ['imports/'+queued.id+'/cancel',{}],['imports/'+queued.id+'/retry',{}],
+ ]){
+  const response=await f.seller(tail,{method:'POST',data});
+  assert.equal(response.status,403);
+  assert.equal((await response.json()).error.code,'shop_edit_forbidden');
+ }
+ assert.deepEqual(state(),before);
+ setRole('editor');
+ assert.equal((await(await f.seller('imports/'+queued.id+'/cancel',{method:'POST',data:{}})).json()).job.status,'cancelled');
+ f.db.prepare("UPDATE v2_jobs SET status='partial' WHERE id=?").run(queued.id);
+ assert.equal((await(await f.seller('imports/'+queued.id+'/retry',{method:'POST',data:{}})).json()).job.status,'queued');
+ assert.equal(state().length,1);
+});
+
+test('seller import commands respect a role change at the database write',async t=>{
+ for(const action of ['create','cancel','retry']){
+  const f=await setup(t);
+  const job=action==='create'?null:await f.create();
+  if(action==='retry')f.db.prepare("UPDATE v2_jobs SET status='failed' WHERE id=?").run(job.id);
+  const state=()=>f.db.prepare('SELECT * FROM v2_jobs WHERE shop_id=?').all(f.shop.id);
+  const before=state(),prepare=f.env.DB.prepare.bind(f.env.DB);
+  let switched=false;
+  f.env.DB.prepare=sql=>{
+   const statement=prepare(sql);
+   if(!switched&&/^(INSERT INTO|UPDATE) v2_jobs/.test(sql)){
+    const run=statement.run.bind(statement);
+    statement.run=async()=>{
+     if(action==='cancel')f.db.prepare('DELETE FROM v2_memberships WHERE shop_id=? AND account_id=?').run(f.shop.id,f.user.id);
+     else f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=? AND account_id=?").run(f.shop.id,f.user.id);
+     switched=true;
+     return run();
+    };
+   }
+   return statement;
+  };
+  const tail=job?'imports/'+job.id+'/'+action:'imports';
+  const data=job?{}:{profileUrl:'https://www.instagram.com/sample_boutique/',requestId:randomUUID()};
+  const response=await f.seller(tail,{method:'POST',data});
+  assert.equal(switched,true,action);
+  assert.equal(response.status,action==='cancel'?404:403,action);
+  assert.deepEqual(state(),before);
+ }
+});

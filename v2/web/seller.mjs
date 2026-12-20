@@ -6,10 +6,11 @@ import { renderWebsite } from './website.mjs';
 import { renderStorefront } from './storefront.mjs';
 import { mountOnboarding } from './onboarding.mjs';
 import { mountShopBoard } from './shop-board.mjs';
+import { canEditShop } from './permissions.mjs';
 const NAV = [['collection', 'Collection'], ['media', 'Media'], ['website', 'Website'], ['imports', 'Imports'], ['settings', 'Settings']];
 export async function startSeller(root) {
     document.title = 'rd.ai studio · Seller workspace';
-    let session = null, shop = null, view = 'collection', dirty = false, cleanup = null, epoch = 0, authBusy = false, pendingToken = '', queuedToken = '', mode = 'login', pendingAction = null;
+    let session = null, shop = null, view = 'collection', dirty = false, cleanup = null, epoch = 0, authBusy = false, pendingToken = '', queuedToken = '', mode = 'login', pendingAction = null, publishing = false;
     const routeSlug = () => location.pathname.match(/^\/v2\/seller\/([^/]+)\/?$/)?.[1] || '';
     const routeAction = () => {
         const query = new URLSearchParams(location.search), requested = query.get('view');
@@ -34,6 +35,8 @@ export async function startSeller(root) {
         context.saveWebsite = null;
         pendingAction = null;
         dirty = false;
+        shop = null; session = null; context.shop = null;
+        context.products = []; context.assets = []; context.collections = [];
         loading();
         try {
             const token = fragmentToken();
@@ -188,10 +191,19 @@ export async function startSeller(root) {
     async function refreshShop() {
         if (!context.shop || !session?.user)return false;
         const selected = {id: context.shop.id}, run = epoch, accountId = session.user.id;
-        const info = await shopApi(selected, '');
+        let info;
+        try { info = await shopApi(selected, ''); }
+        catch (error) { if (run === epoch && [403, 404].includes(error.status)) { closePrivateDialogs(); context.setDirty(false); await begin(); return false; } throw error; }
         if (run !== epoch || session?.user?.id !== accountId || context.shop?.id !== selected.id)return false;
+        const previousRole = context.shop.membershipRole;
         shop = info.shop;
         context.shop = shop;
+        if (previousRole !== shop.membershipRole) {
+            closePrivateDialogs();
+            context.setDirty(false);
+            if (previousRole && !canEditShop(context)) toast('Your access changed to read-only. Saved content is still available.');
+        }
+        syncPermissions();
         const title = $('#workspace-shop-name', root);
         if (title)title.textContent = shop.name;
         const link = $('#open-live-site', root);
@@ -201,6 +213,12 @@ export async function startSeller(root) {
         const publish = $('#publish-state', root);
         if (publish)publish.textContent = shop.publishedRevisionId ? 'Website published' : 'Your website is a draft';
         return true;
+    }
+    function syncPermissions() {
+        const publish = $('#publish-website', root);
+        if (publish) publish.hidden = !canEditShop(context);
+        const state = $('#draft-state', root);
+        if (state) state.textContent = canEditShop(context) ? dirty ? 'Unsaved changes' : 'Saved to your workspace' : 'Read-only access';
     }
     function renderShell() {
         root.innerHTML = `<div class="seller-app"><aside class="sidebar"><a class="wordmark" href="/v2/seller">rd<span>.</span>ai <small>STUDIO</small></a><a class="quiet-link workspace-all-shops" href="/v2/seller?view=shops" data-all-shops>All shops ${icon('chevron')}</a><div class="workspace-shop"><span class="shop-initial">${escape(shop.name.slice(0, 1).toUpperCase())}</span><div><strong id="workspace-shop-name">${escape(shop.name)}</strong><span>Your workspace</span></div></div>${session.shops.length > 1 ? `<label class="field shop-switcher"><span class="visually-hidden">Switch shop</span><select id="workspace-shop-select">${session.shops.map(s => `<option value="${escape(s.slug)}" ${s.id === shop.id ? 'selected' : ''}>${escape(s.name)}</option>`).join('')}</select></label>` : ''}<nav class="sidebar-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label}</span></button>`).join('')}</nav><a class="sidebar-public-link" id="open-live-site" href="/v2/s/${escape(shop.slug)}" target="_blank" rel="noopener noreferrer" ${shop.publishedRevisionId ? '' : 'hidden'}>${icon('external')} Open your website</a><button type="button" class="sidebar-public-link" id="open-private-site" ${shop.publishedRevisionId ? 'hidden' : ''}>${icon('website')} Private preview</button><div class="sidebar-account"><span class="account-avatar">${escape((session.user.displayName || session.user.email || 'S').slice(0, 1).toUpperCase())}</span><div><strong>${escape(session.user.displayName || 'Your account')}</strong><small>${escape(session.user.email)}</small></div><button id="signout" class="icon-button" aria-label="Sign out">${icon('logout')}</button></div></aside><div class="workspace-main"><header class="workspace-header"><a class="wordmark mobile-brand" href="/v2/seller">rd<span>.</span>ai</a><a class="icon-button mobile-board-link" href="/v2/seller?view=shops" data-all-shops aria-label="All shops">${icon('shop')}</a><div class="workspace-status"><span class="status-dot ready"></span><span id="draft-state">Saved to your workspace</span></div><div class="workspace-actions"><span id="publish-state" class="helper">${shop.publishedRevisionId ? 'Website published' : 'Your website is a draft'}</span><button class="button secondary small" id="preview-saved">Preview</button><button class="button primary small" id="publish-website">Publish website</button></div></header><main id="main" class="workspace-content" tabindex="-1"></main><footer class="workspace-footer"><span>Original stories. Your own storefront.</span><span>rd.ai studio</span></footer></div><nav class="mobile-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label === 'Collection' ? 'Pieces' : label}</span></button>`).join('')}</nav></div>`;
@@ -223,6 +241,7 @@ export async function startSeller(root) {
         $('#preview-saved', root).onclick = preview;
         $('#open-private-site', root).onclick = preview;
         $('#publish-website', root).onclick = publish;
+        syncPermissions();
     }
     async function navigate(next, { force = false } = {}) { if (!NAV.some(([id]) => id === next))next='collection';if (!force && next === view)
         return; if (!force && dirty && !confirm('You have unsaved changes. Leave without saving?'))
@@ -235,6 +254,7 @@ export async function startSeller(root) {
             button.removeAttribute('aria-current');
     } const main = $('#main', root); if (!main)
         return; const panel = document.createElement('div'); panel.className = 'workspace-page'; main.replaceChildren(panel); panel.innerHTML = '<div class="inline-loading"><span class="loader"></span><p>Opening…</p></div>'; window.scrollTo({ top: 0, behavior: 'instant' }); try {
+        if (!await refreshShop() || run !== epoch || !panel.isConnected) return;
         const render = { collection: renderCollection, media: renderMedia, website: renderWebsite, imports: renderImports, settings: renderSettings }[view] || renderCollection;
         const dispose = await render(panel, context);
         if (run !== epoch) {
@@ -246,11 +266,11 @@ export async function startSeller(root) {
             const setup=mountOnboarding(setupHost,context);setup.refresh();
             cleanup=()=>{setup.dispose();dispose?.();};
         } else cleanup = dispose;
-        $('#draft-state', root).textContent = 'Saved to your workspace';
+        syncPermissions();
         if (pendingAction?.shopId === context.shop.id && pendingAction.view === view) {
             const action = pendingAction;
             pendingAction = null;
-            if (action.canEdit && view === 'collection' && action.productId) {
+            if (action.canEdit && canEditShop(context) && view === 'collection' && action.productId) {
                 try {
                     const data = await shopApi(context.shop, 'products/' + encodeURIComponent(action.productId));
                     if (run !== epoch || !panel.isConnected)
@@ -259,10 +279,10 @@ export async function startSeller(root) {
                 }
                 catch (error) { if (run === epoch && panel.isConnected)toast(error.message, 'error'); }
             }
-            else if (action.canEdit && view === 'collection' && action.field === 'add-product')
+            else if (action.canEdit && canEditShop(context) && view === 'collection' && action.field === 'add-product')
                 openProductEditor(null, context);
             const selectors = {name: '#shop-settings-form [name="name"]', whatsappNumber: '#shop-settings-form [name="whatsappNumber"]', 'pick-logo': '#pick-logo', 'pick-hero': '#pick-hero'};
-            const field = action.canEdit && selectors[action.field] && $(selectors[action.field], panel);
+            const field = action.canEdit && canEditShop(context) && selectors[action.field] && $(selectors[action.field], panel);
             if (field) { field.scrollIntoView({block: 'center', behavior: 'instant'}); field.focus({preventScroll: true}); }
             if (view === 'website')$('#publication-readiness', panel)?.scrollIntoView({block: 'start', behavior: 'instant'});
         }
@@ -291,8 +311,9 @@ export async function startSeller(root) {
     catch (error) {
         toast(error.message, 'error');
     } }
-    async function preview() { try {
-        const data = await shopApi(context.shop, 'preview');
+    async function preview() { const selectedId = context.shop?.id, run = epoch; if (!selectedId) return; try {
+        const data = await shopApi({id: selectedId}, 'preview');
+        if (epoch !== run || context.shop?.id !== selectedId) return;
         const dialog = document.createElement('dialog');
         dialog.className = 'website-preview-dialog';
         dialog.innerHTML = `<div class="preview-dialog-header"><span>Saved draft · Private preview</span><button class="icon-button" aria-label="Close website preview">${icon('close')}</button></div><div id="full-website-preview"></div>`;
@@ -306,10 +327,14 @@ export async function startSeller(root) {
         toast(error.message, 'error');
     } }
     async function publish() {
+        if (publishing) return;
         if (dirty) { toast('Save your draft changes before publishing.'); return; }
-        const button = $('#publish-website', root); buttonBusy(button, true, 'Checking…');
+        publishing = true; const selectedShopId = context.shop?.id, run = epoch, button = $('#publish-website', root); buttonBusy(button, true, 'Checking…');
         try {
-            const {readiness} = await shopApi(context.shop, 'readiness');
+            if (!await refreshShop() || epoch !== run || !canEditShop(context) || context.shop?.id !== selectedShopId) return;
+            const selected = {id: selectedShopId}, draftVersion = context.shop.draftVersion;
+            const {readiness} = await shopApi(selected, 'readiness');
+            if (epoch !== run || !canEditShop(context) || context.shop?.id !== selectedShopId) return;
             if (!readiness.canPublish) { toast('An owner or editor can publish this website.'); return; }
             if (!readiness.ready) {
                 await navigate('website', {force:true});
@@ -317,16 +342,25 @@ export async function startSeller(root) {
                 toast('Complete the highlighted publication details, then publish.');
                 return;
             }
-            if (readiness.draftVersion !== context.shop.draftVersion)
+            if (readiness.draftVersion !== draftVersion)
                 throw Error('Your shop changed in another session. Reload and review it before publishing.');
             button.textContent = 'Publishing…';
-            await shopApi(context.shop, 'publish', {method:'POST', data:{expectedVersion:context.shop.draftVersion}});
+            await shopApi(selected, 'publish', {method:'POST', data:{expectedVersion:draftVersion}});
+            if (epoch !== run || context.shop?.id !== selectedShopId) return;
             await refreshShop();
             toast('Your website is published. The customer link now shows this version.');
             await navigate(view, {force:true});
         } catch (error) { toast(error.message, 'error'); }
-        finally { buttonBusy(button, false); }
+        finally { publishing = false; buttonBusy(button, false); }
     }
+    let refreshingRole = false;
+    const refreshRole = async () => {
+        if (refreshingRole || !context.shop || !session?.user) return;
+        refreshingRole = true; const role = context.shop.membershipRole;
+        try { if (await refreshShop() && role !== context.shop?.membershipRole) await refresh(); } catch (error) { if (error.status !== 401) toast('Access could not be refreshed. Reopen this shop before editing.'); } finally { refreshingRole = false; }
+    };
+    window.addEventListener('focus', refreshRole);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshRole(); });
     document.addEventListener('v2-signed-out', () => { epoch++; closePrivateDialogs(); cleanup?.(); dirty = false; context.products = []; context.assets = []; context.collections = []; renderAuth('Sign in again to open your saved shop.'); });
     window.addEventListener('beforeunload', e => { if (dirty) {
         e.preventDefault();

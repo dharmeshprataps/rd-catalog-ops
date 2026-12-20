@@ -1,7 +1,7 @@
 /** Original byte storage and visibility; screenshots are never inferred as sources. */
 import {Buffer} from 'node:buffer';
 import {fail,json,first,all,uuid,sha256,nowIso} from './core.mjs';
-import {requireMembership} from './auth.mjs';
+import {requireMembership,requireShopEditor,SHOP_EDITOR_EXISTS} from './auth.mjs';
 
 const PHOTO_LIMIT=8*1024*1024,VIDEO_LIMIT=25*1024*1024;
 const ORIGINS=['seller_upload','instagram_original','video_frame'];
@@ -40,17 +40,24 @@ export function inspectMedia(input){
 }
 
 export function assetView(row){return row?{id:row.id,url:`/api/v2/media/${row.id}`,kind:row.kind,mimeType:row.mime_type,byteSize:row.byte_size,width:row.width,height:row.height,durationMs:row.duration_ms,provenance:row.provenance,validationStatus:row.validation_status==='uploading'?'pending':row.validation_status,createdAt:row.created_at}:null;}
-export async function queueMediaValidation(env,shopId,assetId,{retry=false,checks=[]}={}){
- const stamp=nowIso(),statements=[];
+async function checkWriteGuard(env,guard){
+ if(!guard)return;
+ if(guard.validate){await guard.validate();return;}
+ if(!await first(env,`SELECT 1 AS allowed WHERE (${guard.sql})`,...guard.args))fail(409,'The media job expired or was cancelled.','lease_expired');
+}
+export async function queueMediaValidation(env,shopId,assetId,{retry=false,checks=[],guard=null}={}){
+ await checkWriteGuard(env,guard);
+ const stamp=nowIso(),statements=[],condition=guard?` AND (${guard.sql})`:'',args=()=>guard?[...guard.args]:[];
  // Recovery is deliberate: only a fresh upload of these exact original bytes
  // can revive terminal processing. An active lease or a ready asset stays intact.
- if(retry)statements.push(env.DB.prepare("UPDATE v2_assets SET validation_status='pending',quality_json=? WHERE id=? AND shop_id=? AND kind='video' AND provenance='seller_upload' AND validation_status IN ('pending','rejected') AND (NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND request_id=?) OR EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND request_id=? AND kind='media_validation' AND status IN ('failed','cancelled') AND json_extract(input_json,'$.assetId')=?))").bind(JSON.stringify({checks}),assetId,shopId,shopId,assetId,shopId,assetId,assetId));
- statements.push(env.DB.prepare("INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at) SELECT ?,?,'media_validation','queued','validate',?,?,'{}',0,?,? WHERE EXISTS(SELECT 1 FROM v2_assets WHERE id=? AND shop_id=? AND kind='video' AND provenance='seller_upload' AND validation_status='pending') ON CONFLICT(shop_id,request_id) DO UPDATE SET status='queued',stage='validate',attempts=0,error_code=NULL,error_message=NULL,lease_token_hash=NULL,lease_expires_at=NULL,progress_json='{}',updated_at=excluded.updated_at WHERE ?=1 AND v2_jobs.kind='media_validation' AND v2_jobs.status IN ('failed','cancelled') AND json_extract(v2_jobs.input_json,'$.assetId')=excluded.request_id").bind(uuid(),shopId,assetId,JSON.stringify({assetId}),stamp,stamp,assetId,shopId,retry?1:0));
+ if(retry)statements.push(env.DB.prepare(`UPDATE v2_assets SET validation_status='pending',quality_json=? WHERE id=? AND shop_id=? AND kind='video' AND provenance='seller_upload' AND validation_status IN ('pending','rejected') AND (NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND request_id=?) OR EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND request_id=? AND kind='media_validation' AND status IN ('failed','cancelled') AND json_extract(input_json,'$.assetId')=?))${condition}`).bind(JSON.stringify({checks}),assetId,shopId,shopId,assetId,shopId,assetId,assetId,...args()));
+ statements.push(env.DB.prepare(`INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at) SELECT ?,?,'media_validation','queued','validate',?,?,'{}',0,?,? WHERE EXISTS(SELECT 1 FROM v2_assets WHERE id=? AND shop_id=? AND kind='video' AND provenance='seller_upload' AND validation_status='pending')${condition} ON CONFLICT(shop_id,request_id) DO UPDATE SET status='queued',stage='validate',attempts=0,error_code=NULL,error_message=NULL,lease_token_hash=NULL,lease_expires_at=NULL,progress_json='{}',updated_at=excluded.updated_at WHERE ?=1 AND v2_jobs.kind='media_validation' AND v2_jobs.status IN ('failed','cancelled') AND json_extract(v2_jobs.input_json,'$.assetId')=excluded.request_id${condition}`).bind(uuid(),shopId,assetId,JSON.stringify({assetId}),stamp,stamp,assetId,shopId,...args(),retry?1:0,...args()));
  await env.DB.batch(statements);
+ await checkWriteGuard(env,guard);
 }
 export async function putAsset(env,shopId,{bytes,provenance='seller_upload',sourcePostId=null,parentAssetId=null,frameTimestampMs=null,quality={},guard=null}={}){
  if(!env.BUCKET?.put)fail(503,'Media storage is temporarily unavailable.','media_unavailable');if(!ORIGINS.includes(provenance))fail(400,'This image source is not supported.','invalid_provenance');
- const checkGuard=async()=>{if(guard&&!await first(env,`SELECT 1 AS allowed WHERE (${guard.sql})`,...guard.args))fail(409,'The media job expired or was cancelled.','lease_expired');};
+ const checkGuard=()=>checkWriteGuard(env,guard);
  await checkGuard();
  const content=new Uint8Array(bytes),metadata=inspectMedia(content),digest=await sha256(content),stamp=nowIso();
  if(provenance==='video_frame'){
@@ -60,31 +67,35 @@ export async function putAsset(env,shopId,{bytes,provenance='seller_upload',sour
  if(sourcePostId&&!await first(env,'SELECT id FROM v2_sources WHERE id=? AND shop_id=?',sourcePostId,shopId))fail(400,'This source belongs to a different shop.','invalid_source');
  let row=await first(env,'SELECT * FROM v2_assets WHERE shop_id=? AND sha256=?',shopId,digest);
  if(row&&row.validation_status!=='uploading'){
-  if(!guard&&provenance==='seller_upload'&&row.provenance==='seller_upload'&&row.kind==='video'&&['pending','rejected'].includes(row.validation_status)){
-   await queueMediaValidation(env,shopId,row.id,{retry:true,checks:metadata.checks});
+  if(provenance==='seller_upload'&&row.provenance==='seller_upload'&&row.kind==='video'&&['pending','rejected'].includes(row.validation_status)){
+   await queueMediaValidation(env,shopId,row.id,{retry:true,checks:metadata.checks,guard});
    row=await first(env,'SELECT * FROM v2_assets WHERE id=? AND shop_id=?',row.id,shopId);
   }
-  return assetView(row);
+  await checkGuard();return assetView(row);
  }
  if(!row){
   const id=uuid(),key=`v2/${shopId}/assets/${digest}`;
   await env.DB.prepare(`INSERT INTO v2_assets(id,shop_id,object_key,sha256,kind,mime_type,byte_size,width,height,duration_ms,provenance,source_post_id,parent_asset_id,frame_timestamp_ms,validation_status,quality_json,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,? WHERE (SELECT COUNT(*) FROM v2_assets WHERE shop_id=?)<1000 AND (SELECT COALESCE(SUM(byte_size),0) FROM v2_assets WHERE shop_id=?)+?<=536870912${guard?` AND (${guard.sql})`:""} ON CONFLICT(shop_id,sha256) DO NOTHING`).bind(id,shopId,key,digest,metadata.kind,metadata.mimeType,content.length,metadata.width,metadata.height,metadata.durationMs,provenance,sourcePostId,parentAssetId,frameTimestampMs,JSON.stringify({...quality,checks:metadata.checks}),stamp,shopId,shopId,content.length,...(guard?guard.args:[])).run();
   row=await first(env,'SELECT * FROM v2_assets WHERE shop_id=? AND sha256=?',shopId,digest);await checkGuard();if(!row)fail(429,'This shop has reached its media storage allowance.','media_limit');
  }
+ await checkGuard();
  await env.BUCKET.put(row.object_key,content,{httpMetadata:{contentType:metadata.mimeType}});
  await checkGuard();
  const status=metadata.kind==='video'?'pending':'ready';
  await env.DB.prepare(`UPDATE v2_assets SET validation_status=? WHERE id=? AND validation_status='uploading'${guard?` AND (${guard.sql})`:''}`).bind(status,row.id,...(guard?guard.args:[])).run();
  await checkGuard();
- if(status==='pending'&&provenance==='seller_upload')await queueMediaValidation(env,shopId,row.id);
+ if(status==='pending'&&provenance==='seller_upload')await queueMediaValidation(env,shopId,row.id,{guard});
  return assetView(await first(env,'SELECT * FROM v2_assets WHERE id=?',row.id));
 }
 async function bounded(request,max){const n=request.headers.get('content-length');if(n&&(!/^\d+$/.test(n)||Number(n)>max))fail(413,'This upload is too large.','file_too_large');const reader=request.body?.getReader();if(!reader)fail(400,'Choose a photo or video.','missing_file');const parts=[];let size=0;try{for(;;){const{done,value}=await reader.read();if(done)break;size+=value.length;if(size>max){await reader.cancel();fail(413,'This upload is too large.','file_too_large');}parts.push(value);}}finally{reader.releaseLock();}return Buffer.concat(parts,size);}
-export async function uploadAsset(request,env,shopId){
+export async function uploadAsset(request,env,shopId,accountId){
+ if(typeof accountId!=='string'||!accountId)fail(401,'Sign in to upload shop media.','sign_in_required');
+ await requireShopEditor(env,accountId,shopId);
+ const guard={sql:SHOP_EDITOR_EXISTS,args:[shopId,accountId],validate:()=>requireShopEditor(env,accountId,shopId)};
  if(!/^multipart\/form-data\s*;/i.test(request.headers.get('content-type')||''))fail(415,'Upload photos and videos using the upload control.','invalid_upload');
  const bytes=await bounded(request,VIDEO_LIMIT+65536);let form;try{form=await new Response(bytes,{headers:{'content-type':request.headers.get('content-type')}}).formData();}catch{fail(400,'The upload could not be read.','invalid_upload');}
  const entries=[...form.entries()];if(entries.length!==2||new Set(entries.map(([key])=>key)).size!==2||entries.some(([key])=>!['file','origin'].includes(key))||form.get('origin')!=='seller_upload')fail(400,'Choose one original photo or video.','invalid_upload');
- const file=form.get('file');if(!file||typeof file==='string')fail(400,'Choose one photo or video.','missing_file');return json({asset:await putAsset(env,shopId,{bytes:await file.arrayBuffer(),provenance:'seller_upload'})},201);
+ const file=form.get('file');if(!file||typeof file==='string')fail(400,'Choose one photo or video.','missing_file');return json({asset:await putAsset(env,shopId,{bytes:await file.arrayBuffer(),provenance:'seller_upload',guard})},201);
 }
 function byteRange(header,size){if(!header)return null;const match=/^bytes=(\d*)-(\d*)$/.exec(header);if(!match||!match[1]&&!match[2])return false;let start,end;if(!match[1]){const suffix=Number(match[2]);if(!suffix)return false;start=Math.max(0,size-suffix);end=size-1;}else{start=Number(match[1]);end=match[2]?Math.min(Number(match[2]),size-1):size-1;}return Number.isSafeInteger(start)&&Number.isSafeInteger(end)&&start>=0&&start<size&&end>=start?{offset:start,length:end-start+1}:false;}
 export async function handleMedia(request,env,assetId,user=null){

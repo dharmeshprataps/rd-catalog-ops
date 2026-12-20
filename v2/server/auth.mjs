@@ -85,6 +85,14 @@ export async function requireMembership(env,accountId,shopId){
  const shop=await first(env,'SELECT s.*,m.role AS membership_role FROM v2_shops s JOIN v2_memberships m ON m.shop_id=s.id WHERE s.id=? AND m.account_id=?',shopId,accountId);
  if(!shop)fail(404,'This shop is not available to your account.','shop_not_found');return shop;
 }
+// Bind the shop ID then the acting account ID at the mutation itself.
+export const SHOP_EDITOR_EXISTS = "EXISTS (SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN ('owner','editor'))";
+export async function requireShopEditor(env,accountId,shopId){
+ const shop=await requireMembership(env,accountId,shopId);
+ if(!['owner','editor'].includes(shop.membership_role))
+  fail(403,'An owner or editor is required to change this shop.','shop_edit_forbidden');
+ return shop;
+}
 async function sessionStatements(request,env,userId,now){
  const token=randomToken(),statements=[env.DB.prepare('DELETE FROM v2_sessions WHERE token_hash IN (SELECT token_hash FROM v2_sessions WHERE account_id=? ORDER BY created_at DESC,token_hash LIMIT -1 OFFSET 9)').bind(userId)];
  const previous=parseCookie(request,SESSION);if(TOKEN.test(previous||''))statements.push(env.DB.prepare('DELETE FROM v2_sessions WHERE token_hash=?').bind(await sha256(previous)));

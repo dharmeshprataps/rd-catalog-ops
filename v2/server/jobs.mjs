@@ -1,7 +1,7 @@
 /** Cloud-owned intake stages. Workers receive leases; local caches own no state. */
 import {Buffer} from 'node:buffer';
 import {fail,json,readJson,strictObject,textField,first,all,run,uuid,sha256,nowIso,validId,parseCookie} from './core.mjs';
-import {requireMembership,resolveUser,createInvitation} from './auth.mjs';
+import {requireMembership,requireShopEditor,SHOP_EDITOR_EXISTS,resolveUser,createInvitation} from './auth.mjs';
 import {putAsset,assetView,inspectMedia} from './media.mjs';
 import {DEFAULT_PROFILE_POSTS,MAX_PROFILE_POSTS} from './config.mjs';
 import {sourceProductIds} from './source-links.mjs';
@@ -20,32 +20,72 @@ function profile(value){let u;try{u=new URL(value);}catch{fail(400,'Paste a comp
 function postUrl(value){let u;try{u=new URL(value);}catch{return null;}const m=/^\/(?:p|reel|tv)\/([A-Za-z0-9_-]{5,100})\/?$/.exec(u.pathname);return u.protocol==='https:'&&['instagram.com','www.instagram.com'].includes(u.hostname)&&!u.port&&!u.username&&!u.password&&m?{url:`https://www.instagram.com${u.pathname.replace(/\/$/,'')}/`,externalId:m[1]}:null;}
 export async function workerStatus(env){const row=await first(env,"SELECT * FROM v2_worker_state WHERE id='primary'");const online=!!row&&Date.now()-row.heartbeat<45000&&row.heartbeat<=Date.now()+5000&&Object.values(parse(row.capabilities_json)).some(value=>value===true);return{online,reason:online?'Content processing is available.':'Content processing is currently offline. Saved products remain available.'};}
 async function capturedCounts(env,job){return first(env,"SELECT COUNT(*) AS saved,COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM v2_source_assets sa JOIN v2_assets a ON a.id=sa.asset_id WHERE sa.source_id=c.source_id AND a.shop_id=? AND a.validation_status='ready' AND a.kind='photo') THEN 1 ELSE 0 END),0) AS usable FROM (SELECT DISTINCT source_id FROM v2_captures WHERE job_id=?) c",job.shop_id,job.id);}
-export async function handleJobs(request,env,user,shopId,tail){
- await requireMembership(env,user.id,shopId);
- if(tail==='imports'&&request.method==='GET')return json({jobs:(await all(env,"SELECT * FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' ORDER BY created_at DESC,id LIMIT 50",shopId)).map(jobView),worker:await workerStatus(env)});
- if(tail==='imports'&&request.method==='POST'){
-  const data=strictObject(await readJson(request),['profileUrl','limit','requestId']);const profileUrl=profile(data.profileUrl),limit=data.limit??DEFAULT_PROFILE_POSTS;
-  if(!Number.isInteger(limit)||limit<1||limit>MAX_PROFILE_POSTS||!validId(data.requestId))fail(400,'Choose 1–100 posts and a fresh request ID.','invalid_import');
-  const input=JSON.stringify({profileUrl,limit}),old=await first(env,'SELECT * FROM v2_jobs WHERE shop_id=? AND request_id=?',shopId,data.requestId);
-  if(old){if(old.input_json!==input)fail(409,'This request already contains a different import.','import_conflict');return json({job:jobView(old)});}
-  const active=await first(env,"SELECT * FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased') LIMIT 1",shopId);if(active){if(active.input_json!==input)fail(409,'Another profile import is already waiting. Finish or cancel it first.','import_conflict');return json({job:jobView(active),reused:true});}
-  const id=uuid(),stamp=nowIso();await env.DB.prepare("INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at) SELECT ?,?,'instagram_import','queued','collect',?,?,'{}',0,?,? WHERE NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased')) AND (SELECT COUNT(*) FROM v2_jobs WHERE status='queued')<100").bind(id,shopId,data.requestId,input,stamp,stamp,shopId).run();
-  const row=await first(env,'SELECT * FROM v2_jobs WHERE id=?',id);if(!row)fail(409,'An import is already waiting. Refresh its progress.','import_conflict');return json({job:jobView(row)},201);
+async function queueSellerImport(request,env,user,shopId){
+ const data=strictObject(await readJson(request),['profileUrl','limit','requestId']);
+ const profileUrl=profile(data.profileUrl),limit=data.limit??DEFAULT_PROFILE_POSTS;
+ if(!Number.isInteger(limit)||limit<1||limit>MAX_PROFILE_POSTS||!validId(data.requestId))
+  fail(400,'Choose 1–100 posts and a fresh request ID.','invalid_import');
+ const input=JSON.stringify({profileUrl,limit});
+ const prior=await first(env,'SELECT * FROM v2_jobs WHERE shop_id=? AND request_id=?',shopId,data.requestId);
+ if(prior){
+  await requireShopEditor(env,user.id,shopId);
+  if(prior.kind!=='instagram_import'||prior.input_json!==input)
+   fail(409,'This request already contains a different import.','import_conflict');
+  return json({job:jobView(prior)});
  }
- const m=/^imports\/([^/]+)(?:\/(cancel|retry))?$/.exec(tail);
- if(m){const row=await first(env,"SELECT * FROM v2_jobs WHERE id=? AND shop_id=? AND kind='instagram_import'",m[1],shopId);if(!row)fail(404,'Import not found.','job_not_found');
-  if(!m[2]&&request.method==='GET')return json({job:jobView(row)});
-  if(request.method==='POST'){strictObject(await readJson(request),[]);if(m[2]==='cancel')await run(env,"UPDATE v2_jobs SET status='cancelled',lease_token_hash=NULL,lease_expires_at=NULL,updated_at=? WHERE id=? AND status IN ('queued','leased','blocked','partial')",nowIso(),row.id);
-   else if(m[2]==='retry'){
-    if(!['blocked','partial','failed'].includes(row.status))fail(409,'Only a stopped import can be resumed.','job_not_retryable');
-    const result=await run(env,"UPDATE v2_jobs SET status='queued',attempts=0,error_code=NULL,error_message=NULL,lease_token_hash=NULL,lease_expires_at=NULL,updated_at=? WHERE id=? AND shop_id=? AND kind='instagram_import' AND status=? AND NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased') AND id<>?) AND (SELECT COUNT(*) FROM v2_jobs WHERE status='queued')<100",nowIso(),row.id,shopId,row.status,shopId,row.id);
-    if(changed(result)!==1)fail(409,'Another import is already waiting, or this import changed. Refresh before resuming.','import_conflict');
-   }
-   return json({job:jobView(await first(env,'SELECT * FROM v2_jobs WHERE id=?',row.id))});
+ const active=await first(env,"SELECT * FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased') LIMIT 1",shopId);
+ if(active){
+  await requireShopEditor(env,user.id,shopId);
+  if(active.input_json!==input)fail(409,'Another profile import is already waiting. Finish or cancel it first.','import_conflict');
+  return json({job:jobView(active),reused:true});
+ }
+ const id=uuid(),stamp=nowIso();
+ const inserted=await run(env,`INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at)
+  SELECT ?,?,'instagram_import','queued','collect',?,?,'{}',0,?,?
+  WHERE ${SHOP_EDITOR_EXISTS}
+   AND NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased'))
+   AND (SELECT COUNT(*) FROM v2_jobs WHERE status='queued')<100
+  ON CONFLICT(shop_id,request_id) DO NOTHING`,id,shopId,data.requestId,input,stamp,stamp,shopId,user.id,shopId);
+ const job=await first(env,"SELECT * FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND request_id=? AND input_json=?",shopId,data.requestId,input);
+ await requireShopEditor(env,user.id,shopId);
+ if(!job)fail(409,'An import is already waiting or the queue changed. Refresh its progress.','import_conflict');
+ return json({job:jobView(job)},changed(inserted)?201:200);
+}
+
+export async function handleJobs(request,env,user,shopId,tail){
+ const write=request.method==='POST';
+ if(write)await requireShopEditor(env,user.id,shopId);
+ else await requireMembership(env,user.id,shopId);
+ if(tail==='imports'&&request.method==='GET')return json({jobs:(await all(env,"SELECT * FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' ORDER BY created_at DESC,id LIMIT 50",shopId)).map(jobView),worker:await workerStatus(env)});
+ if(tail==='imports'&&write)return queueSellerImport(request,env,user,shopId);
+ if(tail==='sources'&&request.method==='GET')return json(await listSources(env,shopId));
+ const route=/^imports\/([^/]+)(?:\/(cancel|retry))?$/.exec(tail);
+ if(!route)fail(404,'This import action is unavailable.','not_found');
+ const job=await first(env,"SELECT * FROM v2_jobs WHERE id=? AND shop_id=? AND kind='instagram_import'",route[1],shopId);
+ if(!job)fail(404,'Import not found.','job_not_found');
+ const action=route[2];
+ if(!action&&request.method==='GET')return json({job:jobView(job)});
+ if(!write)fail(404,'This import action is unavailable.','not_found');
+ strictObject(await readJson(request),[]);
+ if(action==='cancel'){
+  await run(env,`UPDATE v2_jobs SET status='cancelled',lease_token_hash=NULL,lease_expires_at=NULL,updated_at=?
+   WHERE id=? AND shop_id=? AND kind='instagram_import' AND status IN ('queued','leased','blocked','partial')
+    AND ${SHOP_EDITOR_EXISTS}`,nowIso(),job.id,shopId,shopId,user.id);
+ }else if(action==='retry'){
+  if(!['blocked','partial','failed'].includes(job.status))fail(409,'Only a stopped import can be resumed.','job_not_retryable');
+  const result=await run(env,`UPDATE v2_jobs SET status='queued',attempts=0,error_code=NULL,error_message=NULL,
+   lease_token_hash=NULL,lease_expires_at=NULL,updated_at=?
+   WHERE id=? AND shop_id=? AND kind='instagram_import' AND status=?
+    AND NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased') AND id<>?)
+    AND (SELECT COUNT(*) FROM v2_jobs WHERE status='queued')<100 AND ${SHOP_EDITOR_EXISTS}`,nowIso(),job.id,shopId,job.status,shopId,job.id,shopId,user.id);
+  if(!changed(result)){
+   await requireShopEditor(env,user.id,shopId);
+   fail(409,'Another import is already waiting, or this import changed. Refresh before resuming.','import_conflict');
   }
  }
- if(tail==='sources'&&request.method==='GET')return json(await listSources(env,shopId));
- fail(404,'This import action is unavailable.','not_found');
+ const current=await first(env,'SELECT * FROM v2_jobs WHERE id=? AND shop_id=?',job.id,shopId);
+ await requireShopEditor(env,user.id,shopId);
+ return json({job:jobView(current)});
 }
 export async function listSources(env,shopId){
  const rows=await all(env,'SELECT * FROM v2_sources WHERE shop_id=? ORDER BY created_at,id LIMIT 100',shopId),assets=await all(env,'SELECT a.*,s.source_id,s.position FROM v2_source_assets s JOIN v2_assets a ON a.id=s.asset_id WHERE a.shop_id=? ORDER BY s.position,a.id',shopId);

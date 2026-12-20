@@ -11,6 +11,7 @@ const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
 const FENCE="EXISTS(SELECT 1 FROM v2_shops WHERE id=? AND mutation_token=?)";
 const int=(value,label,min=0,max=1000000)=>{if(!Number.isSafeInteger(value)||value<min||value>max)fail(400,`Use a valid ${label}.`,'invalid_field');return value;};
+const memberShopView = row => ({...shopView(row),membershipRole:row.membership_role});
 function mutation(env,user,shop,condition='1=1',values=[]){
  const token=uuid(),stamp=nowIso();return{token,stamp,args:[shop.id,token],claim:env.DB.prepare(`UPDATE v2_shops SET draft_version=draft_version+1,mutation_token=?,updated_at=? WHERE id=? AND draft_version=? AND EXISTS(SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN ('owner','editor')) AND ${condition}`).bind(token,stamp,shop.id,shop.draft_version,shop.id,user.id,...values)};
 }
@@ -63,7 +64,7 @@ async function saveShop(env,user,shop,data){
  const ids=[...new Set([value.logoAssetId,value.heroAssetId].filter(Boolean))],available=ids.length?await all(env,"SELECT id FROM v2_assets WHERE shop_id=? AND kind='photo' AND validation_status='ready' AND id IN(SELECT value FROM json_each(?))",shop.id,JSON.stringify(ids)):[];if(available.length!==ids.length)fail(400,'Choose ready images uploaded to this shop.','foreign_media');
  const op=mutation(env,user,shop,"(SELECT COUNT(*) FROM v2_assets WHERE shop_id=? AND kind='photo' AND validation_status='ready' AND id IN(SELECT value FROM json_each(?)))=?",[shop.id,JSON.stringify(ids),ids.length]);
  await finish(env,op,[env.DB.prepare(`UPDATE v2_shops SET name=?,slug=?,instagram_handle=?,whatsapp_number=?,description=?,logo_asset_id=?,hero_asset_id=? WHERE id=? AND mutation_token=?`).bind(value.name,value.slug,value.instagramHandle,value.whatsappNumber,value.description,value.logoAssetId,value.heroAssetId,shop.id,op.token)]);
- return{shop:shopView(await first(env,'SELECT * FROM v2_shops WHERE id=?',shop.id))};
+ return{shop:memberShopView(await requireMembership(env,user.id,shop.id))};
 }
 async function saveTheme(env,user,shop,data){
  objectKeys(data,['expectedVersion','config']);positiveVersion(data.expectedVersion);const theme=await first(env,'SELECT * FROM v2_themes WHERE shop_id=?',shop.id);if(!theme||theme.version!==data.expectedVersion)fail(409,'The website settings changed. Refresh before saving.','version_conflict');const config=themeConfig(data.config);
@@ -84,10 +85,10 @@ async function saveCollection(env,user,shop,id,data){
 export async function handleCatalog(request,env,user,shopId,tail=''){
  if(!user)fail(401,'Sign in to manage your shop.','sign_in_required');const shop=await requireMembership(env,user.id,shopId),path=Array.isArray(tail)?tail.join('/'):tail.replace(/^\/+|\/+$/g,''),method=request.method;
  if(!['GET','HEAD'].includes(method))sameOrigin(request);
- if(!path&&method==='GET')return json({shop:shopView(shop),theme:themeView(await first(env,'SELECT * FROM v2_themes WHERE shop_id=?',shop.id))});
+ if(!path&&method==='GET')return json({shop:memberShopView(shop),theme:themeView(await first(env,'SELECT * FROM v2_themes WHERE shop_id=?',shop.id))});
  if(!path&&method==='PATCH')return json(await saveShop(env,user,shop,await readJson(request)));
  if(path==='assets'&&method==='GET')return json({assets:(await all(env,'SELECT * FROM v2_assets WHERE shop_id=? ORDER BY created_at DESC,id LIMIT 1000',shop.id)).map(assetView)});
- if(path==='assets'&&method==='POST')return uploadAsset(request,env,shop.id);
+ if(path==='assets'&&method==='POST')return uploadAsset(request,env,shop.id,user.id);
  if(path==='products'&&method==='GET')return json({products:await readProducts(env,shop.id),draftVersion:shop.draft_version});
  if(path==='products'&&method==='POST')return json(await createProduct(env,user,shop.id,await readJson(request)),201);
  const product=/^products\/([^/]+)$/.exec(path);if(product&&method==='PATCH')return json(await updateProduct(env,user,shop,product[1],await readJson(request)));

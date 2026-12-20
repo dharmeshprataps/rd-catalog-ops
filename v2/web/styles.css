@@ -31,3 +31,16 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 @media(max-width:1050px){.shop-board-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.shop-board-intro{align-items:flex-start;flex-direction:column}}
 @media(max-width:700px){.shop-board{padding:20px 20px 45px}.shop-board-header{gap:12px}.shop-board-header .wordmark{font-size:24px;flex-shrink:0}.shop-board-header>div{flex-direction:column;gap:6px;align-items:flex-end}.shop-board-header .helper{font-size:9px;text-align:right}.shop-board-header .quiet-link{font-size:11px}.shop-board-intro{padding-top:30px;gap:22px}.shop-board-intro h1{font-size:42px}.shop-board-intro .action-row{flex-wrap:wrap;gap:10px}.shop-board-grid{grid-template-columns:1fr;gap:17px}.shop-board-card{padding:23px}.shop-board-card h2{font-size:30px}.shop-board-checks li{font-size:12px}.shop-board-pagination{gap:14px}.shop-board-pagination .button{padding:10px 14px}.mobile-board-link{display:inline-flex;width:30px;height:34px;align-items:center;justify-content:center;flex-shrink:0}.mobile-board-link svg{width:19px;height:19px}.workspace-header{gap:8px}}
 @media(max-width:360px){.shop-board{padding-left:14px;padding-right:14px}.shop-board-header .wordmark small{display:none}.shop-board-card{padding:20px}.shop-board-intro h1{font-size:37px}}
+
+/* Read-only collaborators use the same workspace with saved, selectable facts. */
+.saved-facts { margin: 1rem 0; }
+.saved-facts > div { display: grid; grid-template-columns: minmax(7rem, .8fr) minmax(0, 1.2fr); gap: 1rem; padding: .75rem 0; border-bottom: 1px solid var(--line, #deded5); }
+.saved-facts dt { font-weight: 600; }
+.saved-facts dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.saved-brand-image { width: 100%; max-height: 15rem; object-fit: contain; }
+.saved-section-list { padding-left: 1.25rem; line-height: 2; }
+.product-details-dialog .product-description { white-space: pre-wrap; }
+.product-details-dialog video, .library-card > video { width: 100%; max-height: 24rem; background: #f0eeea; object-fit: contain; }
+.product-details-dialog .editor-layout { padding-bottom: 1.5rem; }
+@media (max-width: 480px) { .saved-facts > div { grid-template-columns: 1fr; gap: .25rem; } }
+.workspace-actions #publish-website[hidden] { display: none; }
