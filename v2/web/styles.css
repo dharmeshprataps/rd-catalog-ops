@@ -149,3 +149,43 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
   .source-pagination .button { padding: 9px 12px; font-size: 12px; }
   .source-pagination .helper { font-size: 11px; line-height: 1.5; }
 }
+/* A seller explicitly supplies a photo for a saved post without changing its capture evidence. */
+.source-photo-dialog { width: 600px; }
+.source-photo-dialog .dialog-header { gap: 14px; }
+.source-photo-dialog .dialog-header h2 { font-size: 27px; }
+.source-photo-dialog .dialog-body { overflow-wrap: anywhere; }
+.source-photo-post { padding: 14px; border: 1px solid var(--line); border-radius: 7px; margin-bottom: 16px; }
+.source-photo-post > strong { font-size: 12px; }
+#source-photo-caption { white-space: pre-wrap; max-height: 110px; overflow: auto; font-size: 12px; line-height: 1.7; margin: 8px 0; }
+#source-photo-original { display: block; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+#source-photo-original[hidden] { display: none; }
+#source-photo-fields { padding: 0; border: 0; margin: 16px 0 0; min-width: 0; }
+#source-photo-fields > legend { font-size: 13px; margin-bottom: 12px; }
+.source-photo-choices { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; max-height: 280px; overflow: auto; margin-bottom: 16px; }
+.source-photo-choice { position: relative; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; min-width: 0; background: var(--white); cursor: pointer; }
+.source-photo-choice:has(input:checked) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.source-photo-choice > input { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; min-height: 20px; margin: 0; accent-color: var(--accent); box-shadow: 0 0 0 2px white; }
+.source-photo-choice > img { width: 100%; height: 115px; object-fit: contain; background: var(--soft); }
+.source-photo-choice > span { padding: 9px; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.source-photo-choice small { display: block; color: var(--muted); }
+.source-photo-upload { margin-top: 12px; }
+.source-photo-upload > input { padding: 10px 0; border: 0; background: transparent; }
+.source-photo-preview { margin: 12px 0 18px; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; background: var(--white); }
+.source-photo-preview > img { display: block; width: 100%; height: 230px; object-fit: contain; }
+.source-photo-preview > figcaption { padding: 10px; font-size: 11px; overflow-wrap: anywhere; }
+.source-photo-confirm { display: flex; align-items: flex-start; gap: 10px; font-size: 12px; line-height: 1.7; cursor: pointer; }
+.source-photo-confirm > input { flex: 0 0 20px; width: 20px; height: 20px; min-height: 20px; margin: 1px 0 0; accent-color: var(--accent); }
+.source-photo-dialog .dialog-footer > .button { min-height: 44px; white-space: normal; }
+@media (max-width: 650px) {
+  .source-photo-dialog .dialog-header { padding: 18px 20px; }
+  .source-photo-dialog .dialog-header h2 { font-size: 24px; }
+  .source-photo-choices { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; max-height: 250px; }
+  .source-photo-choice > img { height: 105px; }
+  .source-photo-preview > img { height: 200px; }
+  .source-photo-dialog .dialog-footer { gap: 8px; }
+}
+
+.source-photo-confirm-post { margin: 12px 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--soft); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.source-photo-confirm-post > strong, .source-photo-confirm-post > a, .source-photo-confirm-post > span { display: block; }
+.source-photo-confirm-post > a[hidden] { display: none; }
+.source-photo-confirm-post > a { text-decoration: underline; }

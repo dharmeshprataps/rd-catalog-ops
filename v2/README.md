@@ -79,6 +79,8 @@ Imports currently **save sources; they do not semantically analyse, identify or 
 
 In **Imports**, browse saved posts 25 at a time with **Previous** and **Next**. Each page shows its own media counts and the shop’s total saved posts. You can open a linked dress or correct a post from a later page. Refresh reads the current page from the catalogue database.
 
+When a saved post has no usable photo, open **Add a clean photo** in Imports. Choose a photo from this shop or preview a new original, compare it with the linked post, then confirm. The post identifies the photo as seller-selected. File validation checks the image format. The seller confirms that the garment matches the post. You can subsequently create a dress or attach the post to an existing dress. A successful upload also makes the original available in Media.
+
 Adding a saved post to an existing product adds its usable files together, skips duplicate files and observes the gallery/link limits. Review whether all files belong to that garment and remove unwanted attachments in the editor. A video-only source can enrich an existing product but cannot create a new product without a ready photo. Source-to-product links are stored and scoped to the shop. Retrying or re-importing an already linked pair does not restore media a seller later removed. A post can explicitly link to several products; each has a named Open action. This is manual organisation, not automatic multi-garment segmentation or product merge.
 
 ## Mac worker

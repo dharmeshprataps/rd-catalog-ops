@@ -6,6 +6,7 @@ import {putAsset,assetView,inspectMedia} from './media.mjs';
 import {DEFAULT_PROFILE_POSTS,MAX_PROFILE_POSTS} from './config.mjs';
 import {publishedStorefrontRow} from './storefront.mjs';
 import {hydrateSourceRows,listSourcePage,sourcePageOptions,sourceSummary} from './source-pagination.mjs';
+import {SOURCE_CAPTURE_EVIDENCE,SOURCE_MEDIA_PROVENANCE} from './source-links.mjs';
 
 const IG_START_LIMIT=5,DAY_MS=86400000;
 const LEASE_MS=120000,MAX_UPLOAD=25*1024*1024+65536;
@@ -20,7 +21,11 @@ export const jobView=row=>({id:row.id,kind:row.kind,status:row.status,stage:row.
 function profile(value){let u;try{u=new URL(value);}catch{fail(400,'Paste a complete Instagram profile link.','invalid_profile');}const match=/^\/([A-Za-z0-9._]{1,30})\/?$/.exec(u.pathname);if(u.protocol!=='https:'||!['instagram.com','www.instagram.com'].includes(u.hostname)||u.port||u.username||u.password||!match||['p','reel','reels','tv','accounts','explore','direct'].includes(match[1].toLowerCase()))fail(400,'Use an Instagram profile link.','invalid_profile');return`https://www.instagram.com/${match[1].toLowerCase()}/`;}
 function postUrl(value){let u;try{u=new URL(value);}catch{return null;}const m=/^\/(?:p|reel|tv)\/([A-Za-z0-9_-]{5,100})\/?$/.exec(u.pathname);return u.protocol==='https:'&&['instagram.com','www.instagram.com'].includes(u.hostname)&&!u.port&&!u.username&&!u.password&&m?{url:`https://www.instagram.com${u.pathname.replace(/\/$/,'')}/`,externalId:m[1]}:null;}
 export async function workerStatus(env){const row=await first(env,"SELECT * FROM v2_worker_state WHERE id='primary'");const online=!!row&&Date.now()-row.heartbeat<45000&&row.heartbeat<=Date.now()+5000&&Object.values(parse(row.capabilities_json)).some(value=>value===true);return{online,reason:online?'Content processing is available.':'Content processing is currently offline. Saved products remain available.'};}
-async function capturedCounts(env,job){return first(env,"SELECT COUNT(*) AS saved,COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM v2_source_assets sa JOIN v2_assets a ON a.id=sa.asset_id WHERE sa.source_id=c.source_id AND a.shop_id=? AND a.validation_status='ready' AND a.kind='photo') THEN 1 ELSE 0 END),0) AS usable FROM (SELECT DISTINCT source_id FROM v2_captures WHERE job_id=?) c",job.shop_id,job.id);}
+async function capturedCounts(env,job){return first(env,`SELECT COUNT(*) AS saved,COALESCE(SUM(CASE WHEN EXISTS(
+ SELECT 1 FROM v2_source_assets sa JOIN v2_sources s ON s.id=sa.source_id JOIN v2_assets a ON a.id=sa.asset_id AND a.shop_id=s.shop_id
+ WHERE sa.source_id=c.source_id AND s.shop_id=? AND a.validation_status='ready' AND a.kind='photo'
+  AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) AND ${SOURCE_CAPTURE_EVIDENCE}) THEN 1 ELSE 0 END),0) AS usable
+ FROM (SELECT DISTINCT source_id FROM v2_captures WHERE job_id=?) c`,job.shop_id,job.id);}
 async function queueSellerImport(request,env,user,shopId){
  const data=strictObject(await readJson(request),['profileUrl','limit','requestId']);
  const profileUrl=profile(data.profileUrl),limit=data.limit??DEFAULT_PROFILE_POSTS;
@@ -160,14 +165,19 @@ async function saveSource(env,job,d){
  let source=await first(env,"SELECT * FROM v2_sources WHERE shop_id=? AND provider='instagram' AND external_id=?",job.shop_id,d.externalId);const id=source?.id??uuid(),stamp=nowIso();
  const files=ids.length?await all(env,`SELECT * FROM v2_assets WHERE shop_id=? AND id IN (${ids.map(()=>'?').join(',')})`,job.shop_id,...ids):[];
  if(files.length!==ids.length||files.some(a=>a.validation_status!=='ready'||!['instagram_original','video_frame','seller_upload'].includes(a.provenance)))fail(400,'Use verified original media from this source.','invalid_source_assets');
- for(const asset of files)if(asset.source_post_id!==id&&!await first(env,'SELECT source_id FROM v2_source_assets WHERE source_id=? AND asset_id=?',id,asset.id))fail(400,'Use media verified for this exact source post.','invalid_source_assets');
+ for(const asset of files)if(!await first(env,`SELECT a.id FROM v2_assets a JOIN v2_sources s ON s.id=? AND s.shop_id=a.shop_id
+  WHERE a.id=? AND a.shop_id=? AND ((a.source_post_id=s.id AND a.provenance IN ('instagram_original','video_frame'))
+   OR EXISTS(SELECT 1 FROM v2_source_assets edge WHERE edge.source_id=s.id AND edge.asset_id=a.id AND ${SOURCE_CAPTURE_EVIDENCE}))`,id,asset.id,job.shop_id))fail(400,'Use media verified for this exact source post.','invalid_source_assets');
  if(!source){
   const max=parse(job.input_json).limit||100,count=await first(env,"SELECT COUNT(*) AS count FROM v2_job_stages WHERE job_id=? AND stage='capture'",job.id);if(count.count>=max)fail(429,'This import has reached its requested source limit.','source_limit');
   await env.DB.prepare(`INSERT INTO v2_sources(id,shop_id,provider,external_id,canonical_url,caption,status,metadata_json,version,created_at,updated_at) SELECT ?,?,'instagram',?,?,?,'captured',?,1,?,? WHERE ${LIVE} ON CONFLICT(shop_id,provider,external_id) DO NOTHING`).bind(id,job.shop_id,d.externalId,link.url,caption,JSON.stringify(metadata),stamp,stamp,...liveArgs(job)).run();source=await first(env,"SELECT * FROM v2_sources WHERE shop_id=? AND provider='instagram' AND external_id=?",job.shop_id,d.externalId);
  }
  if(!source)fail(409,'The source claim changed.','lease_expired');
  const inputHash=await sha256(JSON.stringify({url:link.url,caption,metadata,assetIds:ids})),captureId=uuid();
- const ready="(SELECT COUNT(*) FROM v2_assets WHERE shop_id=? AND validation_status='ready' AND id IN(SELECT value FROM json_each(?)))=?",readyArgs=[job.shop_id,JSON.stringify(ids),ids.length];
+ const ready=`(SELECT COUNT(*) FROM v2_assets a JOIN v2_sources s ON s.id=? AND s.shop_id=a.shop_id
+  WHERE a.shop_id=? AND a.validation_status='ready' AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) AND a.id IN(SELECT value FROM json_each(?))
+   AND ((a.source_post_id=s.id AND a.provenance IN ('instagram_original','video_frame')) OR EXISTS(
+    SELECT 1 FROM v2_source_assets edge WHERE edge.source_id=s.id AND edge.asset_id=a.id AND ${SOURCE_CAPTURE_EVIDENCE})))=?`,readyArgs=[source.id,job.shop_id,JSON.stringify(ids),ids.length];
  const statements=[env.DB.prepare(`INSERT INTO v2_captures(id,source_id,job_id,content_hash,metadata_json,created_at) SELECT ?,?,?,?,?,? WHERE ${LIVE} AND ${ready} ON CONFLICT(source_id,job_id,content_hash) DO NOTHING`).bind(captureId,source.id,job.id,inputHash,JSON.stringify({caption,...metadata,assetIds:ids}),stamp,...liveArgs(job),...readyArgs)];
  for(const [position,assetId]of ids.entries())statements.push(env.DB.prepare(`INSERT INTO v2_source_assets(source_id,asset_id,position) SELECT ?,?,? WHERE ${LIVE} AND ${ready} ON CONFLICT(source_id,asset_id) DO UPDATE SET position=excluded.position`).bind(source.id,assetId,position,...liveArgs(job),...readyArgs));
  statements.push(env.DB.prepare(`INSERT INTO v2_job_stages(id,job_id,stage_key,source_id,stage,status,output_json,attempt_count,updated_at) SELECT ?,?,?,?,?,'complete',?,1,? WHERE ${LIVE} AND ${ready} ON CONFLICT(job_id,stage_key) DO UPDATE SET output_json=excluded.output_json,updated_at=excluded.updated_at`).bind(uuid(),job.id,'source:'+source.id,source.id,'capture',JSON.stringify({assetIds:ids}),stamp,...liveArgs(job),...readyArgs));

@@ -5,6 +5,7 @@ import { canEditShop, requireShopEdit, readOnlyNotice } from './permissions.mjs'
 import { openProductEditor, openProductDetails } from './products.mjs';
 import { openSourceAttachment } from './source-attachment.mjs';
 import { openSourceCorrection } from './source-correction.mjs';
+import { openSourcePhoto } from './source-photo.mjs';
 import { createUploadBatch } from './upload-batch.mjs';
 import { createMediaSelection, mediaSelectionIssue, selectableMedia } from './media-selection.mjs';
 const importsPageState = new WeakMap();
@@ -294,7 +295,7 @@ export async function renderImports(root, context) {
     let jobs = [], worker = {}, sources = [], summary = { captured: 0, photos: 0, videos: 0, usable: 0 }, timer, stopped = false, loading = false;
     let loadPromise = null, queuedRefresh = null;
     const pendingJobs = new Set(), pendingSources = new Set(); let startingImport = false;
-    let closeAttachment = null, closeCorrection = null;
+    let closeAttachment = null, closeCorrection = null, closePhoto = null;
     root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div>${editable ? '' : readOnlyNotice}<div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>${editable ? 'Bring in a collection.' : 'Saved import information'}</h2>${editable ? `<form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form>` : `<p class="muted">Review collected posts and import progress. An owner or editor can start or resume an import.</p><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p>`}</section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><p id="import-status-error" class="form-error" role="alert" hidden></p><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>${editable ? 'Turn a saved post into a piece.' : 'Saved Instagram posts'}</h2><p id="source-summary" class="muted">Checking saved posts…</p></div></div><nav class="source-pagination" aria-label="Saved Instagram post pages"><button type="button" class="button secondary" id="source-page-previous" data-source-page="previous" disabled>Previous</button><span id="source-page-summary" class="helper" role="status" tabindex="-1">Opening saved posts…</span><button type="button" class="button secondary" id="source-page-next" data-source-page="next" disabled>Next</button></nav><p id="source-page-status" class="helper" role="status"></p><p id="source-page-error" class="form-error" role="alert" hidden></p><div class="source-page-recovery"><button type="button" class="button secondary" id="source-page-retry" hidden>Try again</button><button type="button" class="button secondary" id="source-page-reset" hidden>Start at first page</button></div><div id="source-cards" class="source-cards"><p class="helper" role="status">Loading saved posts…</p></div><nav class="source-pagination" aria-label="Saved Instagram post pages at end of page"><button type="button" class="button secondary" id="source-page-previous-bottom" data-source-page="previous" disabled>Previous</button><span id="source-page-summary-bottom" class="helper"></span><button type="button" class="button secondary" id="source-page-next-bottom" data-source-page="next" disabled>Next</button></nav></section>`;
     const sourceCardsHost = $('#source-cards',root);
     const quantity = (count,label) => `${count} ${label}${count === 1 ? '' : 's'}`;
@@ -304,7 +305,7 @@ export async function renderImports(root, context) {
         const linked = Array.isArray(source.products) ? source.products : [];
         const canAttach = editable && (photo || video) && context.products.some(product => product.status !== 'archived' && !linked.some(item => item.id === product.id));
         const open = linked.map(product => `<span class="source-association"><button type="button" class="button secondary small" data-source-open-product="${escape(product.id)}">Open ${escape(product.title)}${product.status === 'archived' ? ' (archived)' : ''}</button>${editable ? `<button type="button" class="quiet-link" data-source-correct="${escape(source.id)}" data-source-from="${escape(product.id)}" aria-label="Correct link to ${escape(product.title)}">Correct link</button>` : ''}</span>`).join('');
-        return `<article class="source-card" data-source-id="${escape(source.id)}">${mediaTile(photo || video)}<div><p class="eyebrow">${photo || video ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${open}${editable && photo && !linked.length ? `<button class="button secondary small" data-source-product="${escape(source.id)}">Create product</button>` : ''}${canAttach ? `<button type="button" class="quiet-link" data-source-attach="${escape(source.id)}">Add to existing product</button>` : ''}${!photo && !video ? '<span class="helper">Add a clean original image to use this post.</span>' : !photo && !linked.length ? '<span class="helper">Add this video to a product with its own photo cover.</span>' : ''}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`;
+        return `<article class="source-card" data-source-id="${escape(source.id)}">${mediaTile(photo || video)}<div><p class="eyebrow">${photo && (photo.sourceSelection === 'seller_selected' || photo.id === source.suppliedPhoto?.assetId) ? 'SELLER-SELECTED PHOTO' : photo || video ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${open}${editable && !photo ? `<button type="button" class="button secondary small" data-source-photo="${escape(source.id)}">Add a clean photo</button>` : ''}${editable && photo && !linked.length ? `<button class="button secondary small" data-source-product="${escape(source.id)}">Create product</button>` : ''}${canAttach ? `<button type="button" class="quiet-link" data-source-attach="${escape(source.id)}">Add to existing product</button>` : ''}${!photo && !video ? '<span class="helper">A clean original photo is needed to create a product from this post.</span>' : !photo && !linked.length ? '<span class="helper">Add a clean photo here, or add this video to a product with its own photo cover.</span>' : ''}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`;
     };
     const syncPageControls = () => {
         if (!current()) return;
@@ -318,7 +319,7 @@ export async function renderImports(root, context) {
         $('#refresh-imports',root).disabled = loading;
         $('#source-page-retry',root).disabled = loading;
         $('#source-page-reset',root).disabled = loading;
-        for (const button of $$('[data-source-open-product],[data-source-correct],[data-source-attach],[data-source-product]',root)) button.disabled = busy || cursorProblem;
+        for (const button of $$('[data-source-open-product],[data-source-correct],[data-source-attach],[data-source-product],[data-source-photo]',root)) button.disabled = busy || cursorProblem;
     };
     const drawJobs = () => {
         const online = worker.online === true;
@@ -438,6 +439,23 @@ export async function renderImports(root, context) {
         }
         return;
     }
+        const supplyPhoto = event.target.closest('[data-source-photo]');
+        if (supplyPhoto) {
+            if (loading || cursorProblem || !current() || pendingSources.has(supplyPhoto.dataset.sourcePhoto)) return;
+            const source = sources.find(item => item.id === supplyPhoto.dataset.sourcePhoto); if (!source) return;
+            const originPage = pageKey(), intent = pageIntent, origin = () => current() && pageKey() === originPage && pageIntent === intent;
+            pendingSources.add(source.id); syncPageControls();
+            try {
+                if (!await requireShopEdit(context) || !origin()) return;
+                closePhoto?.({force:true});
+                closePhoto = openSourcePhoto(source, context, {sourcesPath:sourcesPath(), isOriginCurrent:origin, onSaved:async () => {
+                    if (!origin()) return;
+                    toast('Seller-selected photo added to this saved post. Products and your live website stay as saved.');
+                    await load({afterCurrent:true});
+                }});
+            } finally { pendingSources.delete(source.id); if (current()) syncPageControls(); }
+            return;
+        }
         const open = event.target.closest('[data-source-open-product]');
         if (open) {
             if (loading || cursorProblem || !current()) return;
@@ -516,7 +534,7 @@ export async function renderImports(root, context) {
     const poll = async () => { await load(); if (!stopped)
         timer = setTimeout(poll, 7000); };
     timer = setTimeout(poll, 7000);
-    return () => { stopped = true; clearTimeout(timer); root.removeEventListener('click',pageClick); closeAttachment?.({force:true}); closeCorrection?.({force:true}); };
+    return () => { stopped = true; clearTimeout(timer); root.removeEventListener('click',pageClick); closeAttachment?.({force:true}); closeCorrection?.({force:true}); closePhoto?.({force:true}); };
 }
 export async function renderSettings(root, context) {
     const selectedShopId = context.shop.id;

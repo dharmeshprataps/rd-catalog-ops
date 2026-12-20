@@ -7,6 +7,7 @@ import {handleMedia} from './media.mjs';
 import {handleJobs,handleOperator,requireOperator,insights,recordMetric,listSources} from './jobs.mjs';
 import {migrateOwner,bootstrapPreview} from '../migrations/from-v1.mjs';
 import {productFromSource,attachSourceToProduct,correctSourceProduct} from './source-products.mjs';
+import {supplySourcePhoto} from './source-photos.mjs';
 import {readOnboarding} from './onboarding.mjs';
 import {isShopAddress} from '../shared/shop-address.mjs';
 
@@ -37,9 +38,9 @@ export async function handleV2(request,env={}){
   const shopId=match[1],tail=match[2]||'';await requireMembership(env,user.id,shopId);
   if(tail==='onboarding'){if(request.method!=='GET')fail(405,'Use GET to read your setup overview.','method_not_allowed');return json({onboarding:await readOnboarding(env,user,shopId)});}
   if(tail==='insights'&&request.method==='GET')return json(await insights(env,shopId));
-  const source=/^sources\/([^/]+)\/(product|attach|correct)$/.exec(tail);
+  const source=/^sources\/([^/]+)\/(product|attach|correct|photo)$/.exec(tail);
   if(source&&request.method==='POST'){
-   const handler={product:productFromSource,attach:attachSourceToProduct,correct:correctSourceProduct}[source[2]];
+   const handler={product:productFromSource,attach:attachSourceToProduct,correct:correctSourceProduct,photo:supplySourcePhoto}[source[2]];
    return await handler(request,env,user,shopId,source[1]);
   }
   if(tail==='sources'||tail==='imports'||tail.startsWith('imports/'))return await handleJobs(request,env,user,shopId,tail);

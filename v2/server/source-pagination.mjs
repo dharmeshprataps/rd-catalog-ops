@@ -3,7 +3,7 @@ import {Buffer} from 'node:buffer';
 import {all,fail,validId} from './core.mjs';
 import {requireMembership} from './auth.mjs';
 import {assetView} from './media.mjs';
-import {sourceProductIds} from './source-links.mjs';
+import {sourceProductIds,sourceMetadata,sellerSelectedPhotoIds,SOURCE_MEDIA_PROVENANCE} from './source-links.mjs';
 
 const invalidCursor=()=>fail(400,'This saved-post cursor is invalid. Return to the first page.','invalid_source_cursor');
 function decodeCursor(value,shopId){
@@ -62,15 +62,17 @@ export async function listSourcePage(env,shopId,accountId,{limit,after}){
 export async function hydrateSourceRows(env,shopId,rows){
  const pageIds=JSON.stringify(rows.map(row=>row.id)),productIds=[...new Set(rows.flatMap(sourceProductIds))];
  const [assets,products]=await Promise.all([
-  rows.length?all(env,"SELECT a.*,s.source_id,s.position FROM v2_source_assets s JOIN v2_sources p ON p.id=s.source_id JOIN v2_assets a ON a.id=s.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? AND s.source_id IN(SELECT value FROM json_each(?)) AND a.validation_status='ready' ORDER BY s.position,a.id",shopId,pageIds):[],
+  rows.length?all(env,`SELECT a.*,s.source_id,s.position FROM v2_source_assets s JOIN v2_sources p ON p.id=s.source_id JOIN v2_assets a ON a.id=s.asset_id AND a.shop_id=p.shop_id WHERE p.shop_id=? AND s.source_id IN(SELECT value FROM json_each(?)) AND a.validation_status='ready' AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}) ORDER BY s.position,a.id`,shopId,pageIds):[],
   productIds.length?all(env,'SELECT id,title,status FROM v2_products WHERE shop_id=? AND id IN(SELECT value FROM json_each(?))',shopId,JSON.stringify(productIds)):[],
  ]);
  const owned=new Map(products.map(product=>[product.id,product])),mediaBySource=new Map();
  for(const asset of assets){if(!mediaBySource.has(asset.source_id))mediaBySource.set(asset.source_id,[]);mediaBySource.get(asset.source_id).push(assetView(asset));}
  return rows.map(row=>{
-  const media=mediaBySource.get(row.id)||[],linked=sourceProductIds(row).map(id=>owned.get(id)).filter(Boolean);
+  const selected=sellerSelectedPhotoIds(row),media=(mediaBySource.get(row.id)||[]).map(asset=>asset.kind==='photo'&&selected.has(asset.id)?{...asset,sourceSelection:'seller_selected'}:asset),linked=sourceProductIds(row).map(id=>owned.get(id)).filter(Boolean),receipt=sourceMetadata(row).sellerPhotoAssignment;
+  const supplied=receipt&&selected.has(receipt.assetId)&&media.some(asset=>asset.kind==='photo'&&asset.id===receipt.assetId)&&typeof receipt.selectedAt==='string'
+   ?{assetId:receipt.assetId,provenance:'seller_selected',selectedAt:receipt.selectedAt}:null;
   return{id:row.id,version:row.version,url:row.canonical_url,caption:row.caption,status:row.status,
-   photos:media.filter(asset=>asset.kind==='photo'),videos:media.filter(asset=>asset.kind==='video'),productIds:linked.map(product=>product.id),products:linked};
+   photos:media.filter(asset=>asset.kind==='photo'),videos:media.filter(asset=>asset.kind==='video'),productIds:linked.map(product=>product.id),products:linked,...supplied?{suppliedPhoto:supplied}:{}};
  });
 }
 export const sourceSummary=sources=>({captured:sources.length,usable:sources.filter(source=>source.photos.length).length,
