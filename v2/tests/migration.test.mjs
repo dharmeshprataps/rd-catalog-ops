@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,pbkdf2Sync} from 'node:crypto';
-import {fixture,password,secret} from './helpers.mjs';
+import {fixture,password,secret,seedCapacity} from './helpers.mjs';
 import {migrateOwner,bootstrapPreview} from '../migrations/from-v1.mjs';
 import {handleV2} from '../server/app.mjs';
 import {putAsset} from '../server/media.mjs';
@@ -137,3 +137,93 @@ test('a removed source link survives an operator retry and preserves the publish
  assert.deepEqual(await live(), before);
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_publications').get().n, 1);
 });
+
+function previewState(f) {
+ const count = table => f.db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n;
+ return {
+  products: count('v2_products'), gallery: count('v2_product_media'), receipts: count('v2_events'),
+  publications: count('v2_publications'),
+  draftVersion: f.db.prepare('SELECT draft_version FROM v2_shops WHERE id=?').get(f.shop.id).draft_version,
+  sources: f.db.prepare('SELECT id,version,metadata_json FROM v2_sources ORDER BY id').all()
+ };
+}
+
+test('bulk preview reserves the entire batch at capacity and counts only new products', async t => {
+ const f = await previewFixture(t), sources = [await f.source(), await f.source()], request = f.request(sources);
+ seedCapacity(f, {assets:0, products:499});
+ const before = previewState(f);
+ for (let i=0; i<2; i++) {
+  await assert.rejects(bootstrapPreview(f.env, request), error => error.code === 'product_limit');
+  assert.deepEqual(previewState(f), before);
+ }
+ f.db.prepare('DELETE FROM v2_products WHERE id=(SELECT id FROM v2_products LIMIT 1)').run();
+ await bootstrapPreview(f.env, f.request([sources[0]]));
+ await bootstrapPreview(f.env, request);
+ assert.equal(previewState(f).products, 500);
+ assert.deepEqual((await bootstrapPreview(f.env, request)).productIds, sources.map(s => s.id));
+});
+
+test('an interruption at receipt insertion rolls back products, galleries, links and versions', async t => {
+ const f = await previewFixture(t), data = f.request([await f.source(), await f.source()]);
+ const before = previewState(f);
+ f.db.exec("CREATE TRIGGER stop_preview BEFORE INSERT ON v2_events WHEN NEW.type='preview_prepared' BEGIN SELECT RAISE(ABORT,'Interrupted'); END");
+ await assert.rejects(bootstrapPreview(f.env, data), /Interrupted/);
+ assert.deepEqual(previewState(f), before);
+ f.db.exec('DROP TRIGGER stop_preview');
+ const result = await bootstrapPreview(f.env, data);
+ assert.equal(result.productIds.length, 2);
+ assert.deepEqual(await bootstrapPreview(f.env, data), result);
+});
+
+test('twenty source previews accept concurrent identical saves and reject a conflicting receipt', async t => {
+ const f = await previewFixture(t), sources = [];
+ for (let i=0; i<20; i++) sources.push(await f.source());
+ const data = f.request(sources), [one, two] = await Promise.all([bootstrapPreview(f.env, data), bootstrapPreview(f.env, data)]);
+ assert.deepEqual(one, two);
+ assert.deepEqual(one.productIds, sources.map(s => s.id));
+ const saved = previewState(f);
+ assert.equal(saved.products, 20);
+ assert.equal(saved.gallery, 20);
+ assert.equal(saved.publications, 0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM v2_events WHERE type='preview_prepared'").get().n, 1);
+ await assert.rejects(bootstrapPreview(f.env, f.request([...sources, sources[0]])), error => error.code === 'invalid_preview');
+ const changed = structuredClone(data);
+ changed.entries[0].title = 'A different operation';
+ await assert.rejects(bootstrapPreview(f.env, changed), error => error.code === 'preview_conflict');
+ assert.deepEqual(previewState(f), saved);
+});
+
+for (const race of ['capacity','permission','source edit','photo readiness','source order','attestation withdrawal']) {
+ test('operator preparation remains atomic after a concurrent ' + race + ' change', async t => {
+  const f = await previewFixture(t), one = await f.source(), two = await f.source();
+  if (race === 'capacity') seedCapacity(f, {assets:0, products:498});
+  if (race === 'source order') {
+   const photo = await putAsset(f.env,f.shop.id,{bytes:png({colour:91}),provenance:'instagram_original',sourcePostId:two.id});
+   f.db.prepare('INSERT INTO v2_source_assets(source_id,asset_id,position) VALUES(?,?,1)').run(two.id, photo.id);
+  }
+  if (race === 'attestation withdrawal') {
+   const job = randomUUID(), stamp = new Date().toISOString();
+   f.db.prepare("UPDATE v2_assets SET provenance='seller_upload',source_post_id=NULL WHERE id=?").run(two.asset.id);
+   f.db.prepare("INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,created_at,updated_at) VALUES(?,?,'instagram_import','complete','collect',?,?,?)").run(job,f.shop.id,randomUUID(),stamp,stamp);
+   const sha = f.db.prepare('SELECT sha256 FROM v2_assets WHERE id=?').get(two.asset.id).sha256;
+   const evidence = JSON.stringify({assetId:two.asset.id,sha256:sha,provenance:'instagram_original'});
+   f.db.prepare("INSERT INTO v2_job_stages(id,job_id,stage_key,source_id,stage,status,output_json,updated_at) VALUES(?,?,?,?,'asset_attestation','complete',?,?)").run(randomUUID(),job,'original',two.id,evidence,stamp);
+  }
+  const data = f.request([one,two]), batch = f.env.DB.batch.bind(f.env.DB);
+  let atCommit;
+  f.env.DB.batch = async statements => {
+   switch (race) {
+    case 'capacity': seedCapacity(f, {assets:0,products:1}); break;
+    case 'permission': f.db.prepare("UPDATE v2_memberships SET role='viewer' WHERE shop_id=?").run(f.shop.id); break;
+    case 'source edit': f.db.prepare('UPDATE v2_sources SET version=version+1 WHERE id=?').run(two.id); break;
+    case 'photo readiness': f.db.prepare("UPDATE v2_assets SET validation_status='pending' WHERE id=?").run(two.asset.id); break;
+    case 'source order': f.db.prepare('UPDATE v2_source_assets SET position=2 WHERE asset_id=?').run(two.asset.id); break;
+    case 'attestation withdrawal': f.db.prepare("DELETE FROM v2_job_stages WHERE source_id=?").run(two.id); break;
+   }
+   atCommit = previewState(f);
+   return batch(statements);
+  };
+  await assert.rejects(bootstrapPreview(f.env, data), error => ['product_limit','preview_forbidden','preview_conflict'].includes(error.code));
+  assert.deepEqual(previewState(f), atCommit);
+ });
+}

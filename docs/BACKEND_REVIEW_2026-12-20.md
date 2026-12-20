@@ -19,3 +19,7 @@ Five new regression tests cover scoped reads, the capacity fixture, cover orderi
 ## Recovery drill follow-up
 
 The local database and private object store were recovered together in [the isolated #25 rehearsal](LOCAL_CATALOGUE_RECOVERY.md). A published dress, a later private edit, both original photos and an interrupted import survived the restore. A missing photo and same-length corruption each stopped recovery before the restored catalogue could be opened. Hosted backup retention, matching object copies, permissions and recovery duration still need a separate drill.
+
+## Operator batch preparation follow-up
+
+With 499 products and two new source posts, the old operator command reported a capacity failure after writing its first dress without an operation receipt. [#27](https://github.com/dharmeshprataps/rd-catalog-ops/issues/27) now checks editor access, source versions, live ordered media evidence, receipt identity and total capacity as part of the write. The five-statement transaction covers up to 20 new products. Resolving old source links uses one shop-scoped product lookup for the whole request. Replays read the original receipt and preserve later seller changes. An isolated D1 emulator exercised both 481 + 20 (rejected cleanly) and 480 + 20 (accepted with one receipt); hosted capacity/latency were not measured.

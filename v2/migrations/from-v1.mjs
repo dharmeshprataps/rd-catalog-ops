@@ -1,9 +1,8 @@
 /** Explicit operator-only handover. Normal v2 authentication never reads v1 tables. */
-import {first,all,fail,strictObject,textField,validId,uuid,sha256,nowIso} from '../server/core.mjs';
+import {first,fail,strictObject,textField,validId,uuid,sha256,nowIso} from '../server/core.mjs';
 import {DEFAULT_THEME} from '../server/config.mjs';
-import {shopView,requireMembership} from '../server/auth.mjs';
-import {productFromSource} from '../server/source-products.mjs';
-import {linkedSourceProducts,sourceProductLinksExplicit} from '../server/source-links.mjs';
+import {shopView} from '../server/auth.mjs';
+export {bootstrapPreview} from './bootstrap-preview.mjs';
 import {isShopAddress,SHOP_ADDRESS_MIN,SHOP_ADDRESS_MAX} from '../shared/shop-address.mjs';
 
 export async function migrateOwner(env,data){
@@ -22,39 +21,4 @@ export async function migrateOwner(env,data){
  const statements=[env.DB.prepare('INSERT INTO v2_accounts(id,email,display_name,password_hash,created_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING').bind(accountId,email,legacy.display_name,legacy.password_hash,Date.now()),env.DB.prepare('INSERT INTO v2_shops(id,slug,name,instagram_handle,whatsapp_number,description,draft_version,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)').bind(shopId,slug,name,handle,'','A new catalogue preview, built from original source media.',stamp,stamp),env.DB.prepare("INSERT INTO v2_memberships(shop_id,account_id,role,created_at) VALUES(?,?,'owner',?)").bind(shopId,accountId,stamp),env.DB.prepare('INSERT INTO v2_themes(shop_id,config_json,version,updated_at) VALUES(?,?,1,?)').bind(shopId,JSON.stringify({...DEFAULT_THEME,headline:name,subheading:'Explore the collection.'}),stamp),env.DB.prepare("INSERT INTO v2_events(id,shop_id,type,payload_json,created_at) VALUES(?,?,'owner_migration',?,?)").bind(data.requestId,shopId,JSON.stringify(event),stamp)];
  if(profileUrl)statements.push(env.DB.prepare("INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at) VALUES(?,?,'instagram_import','queued','collect',?,?,'{}',0,?,?)").bind(importJobId,shopId,data.requestId,JSON.stringify({profileUrl,limit:30}),stamp,stamp));
  await env.DB.batch(statements);return{migrated:true,accountId,shop:shopView(await first(env,'SELECT * FROM v2_shops WHERE id=?',shopId)),importJobId};
-}
-
-/** Prepare an owner's private demonstration from already verified source media. */
-export async function bootstrapPreview(env,data){
- strictObject(data,['shopId','accountId','entries','requestId']);
- if(!validId(data.shopId)||!validId(data.accountId)||!validId(data.requestId)||!Array.isArray(data.entries)||!data.entries.length||data.entries.length>20)fail(400,'Choose a bounded set of existing sources.','invalid_preview');
- const user=await first(env,'SELECT id,email,display_name FROM v2_accounts WHERE id=?',data.accountId);if(!user)fail(404,'Owner account not found.','owner_not_found');const shop=await requireMembership(env,user.id,data.shopId);if(!['owner','editor'].includes(shop.membership_role))fail(403,'A shop editor is required to prepare this preview.','preview_forbidden');
- for(const entry of data.entries){strictObject(entry,['sourceId','title']);if(!validId(entry.sourceId))fail(400,'Choose an existing source.','invalid_source');textField(entry.title,'product title',{min:1,max:180});}
- if(new Set(data.entries.map(entry=>entry.sourceId)).size!==data.entries.length)fail(400,'Choose each source only once.','invalid_preview');
- const digest=await sha256(JSON.stringify(data)),prior=await first(env,'SELECT * FROM v2_events WHERE id=?',data.requestId);
- if(prior){if(prior.type!=='preview_prepared')fail(409,'This request already belongs to another operation.','preview_conflict');const result=JSON.parse(prior.payload_json);if(result.inputHash!==digest)fail(409,'This preview request has different input.','preview_conflict');return result;}
- // Validate the whole selection before creating anything from a later unusable source.
- for(const entry of data.entries){
-  const source=await first(env,'SELECT * FROM v2_sources WHERE id=? AND shop_id=?',entry.sourceId,data.shopId);if(!source)fail(404,'Source not found.','source_not_found');
-  const linked=await linkedSourceProducts(env,data.shopId,source);if(linked.length>1)fail(409,'Choose a specific product for a source with several linked products.','preview_conflict');if(linked.length===1)continue;
-  if(sourceProductLinksExplicit(source))fail(409,'The seller removed this post from its product. Choose a different post or ask the seller to link it again.','preview_conflict');
-  const media=await all(env,"SELECT a.* FROM v2_source_assets sa JOIN v2_assets a ON a.id=sa.asset_id WHERE sa.source_id=? AND a.shop_id=? AND a.validation_status='ready'",entry.sourceId,data.shopId);
-  if(!media.some(asset=>asset.kind==='photo'))fail(400,'Add a usable original photo before preparing this preview.','image_required');
-  const evidence=await all(env,"SELECT s.output_json FROM v2_job_stages s JOIN v2_jobs j ON j.id=s.job_id WHERE s.source_id=? AND j.shop_id=? AND s.stage='asset_attestation' AND s.status='complete'",entry.sourceId,data.shopId);
-  const attestations=evidence.flatMap(row=>{try{return[JSON.parse(row.output_json)];}catch{return[];}});
-  for(const asset of media){
-   const direct=asset.provenance==='instagram_original'&&asset.source_post_id===entry.sourceId;
-   const attested=attestations.some(proof=>proof.assetId===asset.id&&proof.sha256===asset.sha256&&['instagram_original','video_frame'].includes(proof.provenance));
-   const parent=asset.provenance==='video_frame'&&asset.source_post_id===entry.sourceId&&asset.parent_asset_id?await first(env,"SELECT a.* FROM v2_assets a JOIN v2_source_assets sa ON sa.asset_id=a.id WHERE a.id=? AND a.shop_id=? AND sa.source_id=? AND a.kind='video' AND a.validation_status='ready'",asset.parent_asset_id,data.shopId,entry.sourceId):null;
-   let frame=false;if(parent){try{frame=JSON.parse(asset.quality_json).parentSha256===parent.sha256&&Number.isFinite(asset.frame_timestamp_ms)&&asset.frame_timestamp_ms>=0&&asset.frame_timestamp_ms<=parent.duration_ms;}catch{/* Invalid evidence is not trusted. */}}
-   if(!direct&&!attested&&!frame)fail(400,'Use verified original source media for this preview.','unverified_source');
-  }
- }
- const productIds=[];
- for(const entry of data.entries){
-  const url=`https://operator.local/api/v2/shops/${data.shopId}/sources/${entry.sourceId}/product`,headers={'content-type':'application/json',origin:'https://operator.local'};
-  const response=await productFromSource(new Request(url,{method:'POST',headers,body:JSON.stringify({title:entry.title})}),env,user,data.shopId,entry.sourceId,{initialStatus:'active'}),result=await response.json();
-  if(!response.ok||!result.product)fail(409,'The source preview could not be prepared.','preview_conflict');productIds.push(result.product.id);
- }
- const result={prepared:true,shopId:data.shopId,productIds,inputHash:digest};await env.DB.prepare("INSERT INTO v2_events(id,shop_id,type,payload_json,created_at) VALUES(?,?,'preview_prepared',?,?) ON CONFLICT(id) DO NOTHING").bind(data.requestId,data.shopId,JSON.stringify(result),nowIso()).run();return result;
 }
