@@ -6,7 +6,7 @@ import {handleStorefront} from './storefront.mjs';
 import {handleMedia} from './media.mjs';
 import {handleJobs,handleOperator,requireOperator,insights,recordMetric,listSources} from './jobs.mjs';
 import {migrateOwner,bootstrapPreview} from '../migrations/from-v1.mjs';
-import {productFromSource} from './source-products.mjs';
+import {productFromSource,attachSourceToProduct} from './source-products.mjs';
 
 export async function handleV2(request,env={}){
  try{
@@ -27,7 +27,7 @@ export async function handleV2(request,env={}){
   const match=/^shops\/([^/]+)(?:\/(.*))?$/.exec(path);if(!match)fail(404,'This catalogue action is unavailable.','not_found');
   const shopId=match[1],tail=match[2]||'';await requireMembership(env,user.id,shopId);
   if(tail==='insights'&&request.method==='GET')return json(await insights(env,shopId));
-  const source=/^sources\/([^/]+)\/product$/.exec(tail);if(source&&request.method==='POST')return await productFromSource(request,env,user,shopId,source[1]);
+  const source=/^sources\/([^/]+)\/(product|attach)$/.exec(tail);if(source&&request.method==='POST')return await(source[2]==='attach'?attachSourceToProduct:productFromSource)(request,env,user,shopId,source[1]);
   if(tail==='sources'||tail==='imports'||tail.startsWith('imports/'))return await handleJobs(request,env,user,shopId,tail);
   return await handleCatalog(request,env,user,shopId,tail);
  }catch(error){return errorResponse(error);}

@@ -4,6 +4,7 @@ import {fail,json,readJson,strictObject,textField,first,all,run,uuid,sha256,nowI
 import {requireMembership,resolveUser,createInvitation} from './auth.mjs';
 import {putAsset,assetView,inspectMedia} from './media.mjs';
 import {DEFAULT_PROFILE_POSTS,MAX_PROFILE_POSTS} from './config.mjs';
+import {sourceProductIds} from './source-links.mjs';
 
 const IG_START_LIMIT=5,DAY_MS=86400000;
 const LEASE_MS=120000,MAX_UPLOAD=25*1024*1024+65536;
@@ -48,7 +49,8 @@ export async function handleJobs(request,env,user,shopId,tail){
 }
 export async function listSources(env,shopId){
  const rows=await all(env,'SELECT * FROM v2_sources WHERE shop_id=? ORDER BY created_at,id LIMIT 100',shopId),assets=await all(env,'SELECT a.*,s.source_id,s.position FROM v2_source_assets s JOIN v2_assets a ON a.id=s.asset_id WHERE a.shop_id=? ORDER BY s.position,a.id',shopId);
- const sources=rows.map(row=>{const media=assets.filter(a=>a.source_id===row.id&&a.validation_status==='ready').map(assetView);return{id:row.id,url:row.canonical_url,caption:row.caption,status:row.status,photos:media.filter(a=>a.kind==='photo'),videos:media.filter(a=>a.kind==='video'),productIds:parse(row.metadata_json).productIds||[]};});
+ const ids=[...new Set(rows.flatMap(sourceProductIds))],products=ids.length?await all(env,'SELECT id,title,status FROM v2_products WHERE shop_id=? AND id IN(SELECT value FROM json_each(?))',shopId,JSON.stringify(ids)):[],owned=new Map(products.map(product=>[product.id,product]));
+ const sources=rows.map(row=>{const media=assets.filter(a=>a.source_id===row.id&&a.validation_status==='ready').map(assetView),linked=sourceProductIds(row).map(id=>owned.get(id)).filter(Boolean);return{id:row.id,url:row.canonical_url,caption:row.caption,status:row.status,photos:media.filter(a=>a.kind==='photo'),videos:media.filter(a=>a.kind==='video'),productIds:linked.map(product=>product.id),products:linked};});
  return{sources,summary:{captured:sources.length,usable:sources.filter(s=>s.photos.length).length,photos:sources.reduce((n,s)=>n+s.photos.length,0),videos:sources.reduce((n,s)=>n+s.videos.length,0)}};
 }
 export async function requireOperator(request,env){const secret=env.CATALOG_V2_WORKER_SECRET||env.TRYON_BRIDGE_SECRET;if(typeof secret!=='string'||secret.length<48)fail(503,'Processing is not configured.','worker_unavailable');const a=await sha256(request.headers.get('authorization')||''),b=await sha256('Bearer '+secret);let diff=0;for(let i=0;i<a.length;i++)diff|=a.charCodeAt(i)^b.charCodeAt(i);if(diff)fail(401,'Worker authentication required.','worker_unauthorised');}

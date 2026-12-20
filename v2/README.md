@@ -35,7 +35,7 @@ Tests use isolated local SQLite and storage fixtures. They cover authentication,
 ## Seller workflow and publication
 
 1. Add photos/videos manually, or import an Instagram profile from **Imports**. The default is 30 accessible posts, with a limit of 100 in profile display order; this is not an engagement ranking.
-2. Imported posts appear as saved sources with original links, captions and available verified media. Select **Create product** to make an editable draft from a source. Repeating that action reuses its product and preserves seller corrections.
+2. Imported posts appear as saved sources with original links, captions and available verified media. Select **Create product** to make an editable draft from an unlinked source, or **Add to existing product** to append its usable saved files and original link to a product you choose. Existing details, cover and gallery order stay saved. The product editor opens for review; attachments remain private until publication. Linked posts offer **Open product** instead of creating a duplicate.
 3. Confirm the product title and any known price, sizes, fabric, embellishment and availability. Unknown commercial details stay empty; price on request is supported. Choose a ready photo cover and mark the product ready for the website.
 4. Set the shop's WhatsApp number with country code. Adjust appearance and inspect the private preview.
 5. Publish. At least one active product, a ready photo cover for every active product and a valid WhatsApp number are required. Selected branding must also be ready.
@@ -57,6 +57,8 @@ An uploaded MP4 first remains **processing**. Server-side container checks do no
 Instagram intake accepts downloaded original photos or frames decoded from a verified original video, tied to the exact source post. Browser screenshots, sign-up overlays and unknown provenance are not accepted as product media. Source links remain available when usable media cannot be saved. Collection can finish with fewer posts than requested; login challenges and rate limits are reported without bypassing them. A later failure preserves already acknowledged sources and usable files. Use **Resume import** for a paused or failed request; completed cached work is reused. A shop cannot resume a second import while another is queued or collecting.
 
 Imports currently **save sources; they do not semantically analyse, identify or group products with AI**. The seller creates and edits products from the saved source content. Uploading or pasting a Reel link alone does not promise a playable local video.
+
+Adding a saved post to an existing product adds its usable files together, skips duplicate files and observes the gallery/link limits. Review whether all files belong to that garment and remove unwanted attachments in the editor. A video-only source can enrich an existing product but cannot create a new product without a ready photo. Source-to-product links are stored and scoped to the shop. Retrying or re-importing an already linked pair does not restore media a seller later removed. A post can explicitly link to several products; each has a named Open action. This is manual organisation, not automatic multi-garment segmentation or product merge.
 
 ## Mac worker
 

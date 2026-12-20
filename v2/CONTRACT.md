@@ -32,3 +32,7 @@ The schema in `server/config.mjs` supports boutique/editorial/minimal layouts, r
 ## Job and source projection
 
 Import jobs expose `{id,kind,status,stage,progress,error,createdAt,updatedAt}`. Sources expose original links and validated assets, independently of whether a product was created. Profile intake defaults to 30 accessible posts, maximum 100, in profile order.
+
+Sources also expose validated same-shop `productIds` and `products: [{id,title,status}]`. Seller-owned relationships persist in `v2_sources.metadata_json.productIds`, with the legacy source-ID product fallback. Worker re-import cannot replace these relationships. IDs are resolved against actual products in the source shop before projection or use.
+
+POST `/sources/:sourceId/attach` accepts `{productId,expectedVersion}` for an owner/editor. One atomic batch fences current shop, product and source versions, membership and ready source media; it appends missing media and the original link without replacing seller facts, cover or existing order. Existing gallery/Reel limits apply. A stored pair is an idempotent receipt, so retries do not restore later seller removals. Multiple explicit product links are allowed up to twenty; POST `/sources/:sourceId/product` opens the sole linked product, rejects ambiguity, or creates a new private draft only for an unlinked photo source. Neither operation publishes. Seller review remains necessary when a post contains several garments.
