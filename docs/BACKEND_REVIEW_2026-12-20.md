@@ -15,3 +15,7 @@ The review covered the backend that serves the current v2 seller portal and stor
 At the supported limit, a synthetic SQLite shop held 500 dresses and 18,000 gallery associations. Reading one dress returned one product row and its 36 media rows to the application. With 250 active dresses and one pending video in each gallery, the publication read returned 250 product rows and exactly 8,750 ready media rows. This measures returned records, not production response time. A 51-revision fixture returned the newest 50 sets of history metadata with their individual historical counts.
 
 Five new regression tests cover scoped reads, the capacity fixture, cover ordering, the write-time readiness race and publication history. Changes use the current schema. No existing catalogue records need a backfill.
+
+## Recovery drill follow-up
+
+The local database and private object store were recovered together in [the isolated #25 rehearsal](LOCAL_CATALOGUE_RECOVERY.md). A published dress, a later private edit, both original photos and an interrupted import survived the restore. A missing photo and same-length corruption each stopped recovery before the restored catalogue could be opened. Hosted backup retention, matching object copies, permissions and recovery duration still need a separate drill.

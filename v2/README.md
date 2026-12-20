@@ -147,3 +147,7 @@ Hosted migration 0013 adds a photo-description column to existing product/media 
 An existing production owner moves to v2 through the explicit, operator-authenticated `/api/v2/operator/migrate-owner` command. It identifies the exact legacy password account and email, preserves its password hash, and atomically creates the new shop, ownership and default appearance; an optional profile URL queues source intake. A stable request ID makes identical retries idempotent, while conflicting owners or inputs are rejected. The owner then signs in to v2 using their existing email and password. Migration creates no browser session, guesses no ownership and copies no old screenshot media. Ordinary v2 authentication reads only v2 identities. See [migrations/from-v1.mjs](migrations/from-v1.mjs) and its regression tests for the operator contract.
 
 Model generation, virtual try-on, semantic AI product grouping, inventory management, checkout and payment collection are outside this v2 release. Earlier v1 generation and analysis commands remain historical tools, not parts of this workflow.
+
+## Local recovery rehearsal
+
+Run `node --test v2/tests/recovery-drill.test.mjs` to exercise restoring the database and original photos together in temporary directories. The drill checks the public dress, the seller’s private edit and an interrupted import. See the [recovery procedure and hosted limitations](../docs/LOCAL_CATALOGUE_RECOVERY.md).
