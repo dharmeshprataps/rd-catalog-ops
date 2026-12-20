@@ -1,11 +1,10 @@
 # Catalogue and outreach workflow
 
-When the user authorizes outreach to a named Instagram seller, prepare that seller's catalogue before drafting the first message:
+For first contact, use `npm run outreach:intro -- @HANDLE`. Show the shared public example, quote ₹99 for the first month and ₹149/month thereafter, and ask whether the seller wants a personalised preview. An introduction alone must not collect that seller’s posts.
 
-1. Run `npm run outreach:prepare -- @HANDLE --wait --json` from this repository. This registers or reuses the prospect and imports the first 30 accessible profile posts, including pinned posts. It does not rank engagement or identify bestsellers.
-2. If the status is still preparing, check the existing prospect with `outreach:status`. Do not start a second import or invent a finished link. A failed/interrupted account analysis must not be automatically resubmitted.
-3. Include the ready, read-only preview link in the authorized outreach draft. State that it is a sample and that selling details await seller confirmation.
-4. Send a message only when the user has authorized that recipient/channel. Preparing a prospect and generating draft text do not authorize sending. Default preparation only creates a draft. Use the explicit --send-dm option solely for a named recipient whose outreach the user authorized.
+When the seller requests a preview, use `npm run outreach:prepare -- @HANDLE --seller-replied --wait --json`. This registers or reuses their prospect and imports the first 30 accessible profile posts in display order, including pinned posts. Check pending work with `outreach:status` instead of starting a second import. Send only a ready preview and identify it as a sample. Assist the verified seller with the workspace handover.
+
+Default operation drafts the message. Use `--send-dm` only when the user authorizes outreach to that recipient. Generating a draft does not authorize sending.
 
 There is no per-shop studio approval for Instagram imports. Do not reintroduce an `INSTAGRAM_ALLOWED_SHOPS` gate. Authentication, shop ownership, bounded queues and account-capacity limits remain in force. Virtual try-on has its own separate configuration.
 

@@ -40,16 +40,34 @@ async function openSession() {
   }
 }
 
+export const PUBLIC_DEMO = 'https://rdai-prateek-chander-preview.magic-flame-0058.chatgpt.site/';
+
+export function introductionDraft() {
+  return `Hi! Apni boutique ka catalogue ek link mein share kijiye. Pehla mahina ₹99, phir ₹149/month. Customer dress ki photos aur Reel dekhkar usi dress ke baare mein WhatsApp kar sakta hai.\n\nPhone pe sample dekhiye: ${PUBLIC_DEMO}\n\nAapke Instagram ki dresses ka preview bana ke bhejun?`;
+}
+
+export function sendIntroductionDM({root, profile, launch = openSession}) {
+  return sendMessage({root, profileUrl:profile.url, handle:profile.handle, outreachDraft:introductionDraft(),
+    previewUrl:PUBLIC_DEMO, introduction:true, launch});
+}
+
 export async function sendCatalogueDM({root, result, launch = openSession}) {
   const {prospect, outreachDraft, previewUrl} = result;
   const handle = profileHandle(prospect.profileUrl);
   if (prospect.status !== 'ready' || handle !== prospect.profileHandle || !outreachDraft?.includes(previewUrl)) {
     throw new Error('A matching, ready catalogue and its outreach draft are required.');
   }
+  return sendMessage({root, profileUrl:prospect.profileUrl, handle, outreachDraft, previewUrl, prospectId:prospect.id, launch});
+}
+
+async function sendMessage({root, profileUrl, handle, outreachDraft, previewUrl, prospectId, introduction = false, launch}) {
+  if (profileHandle(profileUrl) !== handle) throw new Error('Recipient mismatch.');
   const directory = path.join(root, 'workspace', 'outreach', 'dm');
   const key = createHash('sha256').update(new URL(previewUrl).origin + ':' + handle).digest('hex');
   await mkdir(directory, {recursive:true, mode:0o700});
-  const file = path.join(directory, key + '.json');
+  const personalReceipt = path.join(directory, key + '.json');
+  if (introduction && await deliveryState(personalReceipt)) return 'already-submitted';
+  const file = introduction ? path.join(directory, key + '.intro.json') : personalReceipt;
   const previous = await deliveryState(file);
   if (previous) return previous;
   const browser = await launch();
@@ -57,7 +75,7 @@ export async function sendCatalogueDM({root, result, launch = openSession}) {
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(12000);
-    await page.goto(prospect.profileUrl, {waitUntil:'domcontentloaded', timeout:30000});
+    await page.goto(profileUrl, {waitUntil:'domcontentloaded', timeout:30000});
     if (profileHandle(page.url()) !== handle) throw new Error('Unexpected profile.');
     await page.getByRole('main').getByRole('button', {name:'Message', exact:true}).click();
     await page.waitForURL(threadUrl, {timeout:12000});
@@ -83,7 +101,7 @@ export async function sendCatalogueDM({root, result, launch = openSession}) {
     const send = main.getByRole('button', {name:'Send', exact:true});
     await send.waitFor();
     await verifyRecipient();
-    const record = {prospectId:prospect.id, attemptedAt:new Date().toISOString()};
+    const record = {prospectId, attemptedAt:new Date().toISOString()};
     try { await writeExclusive(file, {...record, status:'uncertain'}); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;

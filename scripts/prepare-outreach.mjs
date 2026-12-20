@@ -5,7 +5,7 @@ import { mkdir, open, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadBridgeSettings, validateBridgeSettings } from './mac-tryon-bridge.mjs';
-import { sendCatalogueDM } from './lib/outreach-dm.mjs';
+import { PUBLIC_DEMO, introductionDraft, sendIntroductionDM, sendCatalogueDM } from './lib/outreach-dm.mjs';
 import { profileHandle } from './lib/instagram.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -73,19 +73,34 @@ async function saveReceipt(root,origin,result){
   const fd=await open(temporary,'wx',0o600);try{await fd.writeFile(JSON.stringify({...result,recordedAt:new Date().toISOString()},null,2));await fd.sync();}finally{await fd.close();}await rename(temporary,target);
 }
 export async function main(argv=process.argv.slice(2),{root=process.cwd(),environment=process.env,log=console.log,fetch,wait=sleep,now=Date.now}={}){
-  let profile,mode='prepare',id,waiting=false,sendDM=false,minutes=60,json=false,filename='.env.bridge';
+  let profile,mode,id,sellerReplied=false,waiting=false,sendDM=false,minutes=60,json=false,filename='.env.bridge';
   for(let i=0;i<argv.length;i++){
     const arg=argv[i];
-    if(arg==='--list')mode='list';
-    else if(arg==='--status'&&argv[i+1]){mode='status';id=argv[++i];}
-    else if(arg==='--send-dm'){sendDM=true;waiting=true;}
+    if(['--intro','--list','--status'].includes(arg)){
+      if(mode)throw new Error('Choose one outreach action.');
+      mode=arg.slice(2);
+      if(mode==='status')id=argv[++i];
+    }
+    else if(arg==='--seller-replied')sellerReplied=true;
+    else if(arg==='--send-dm')sendDM=true;
     else if(arg==='--wait')waiting=true;
     else if(arg==='--wait-minutes'&&argv[i+1])minutes=Number(argv[++i]);
     else if(arg==='--json')json=true;
     else if(arg==='--config'&&argv[i+1])filename=argv[++i];
     else if(!arg.startsWith('--')&&!profile)profile=arg;
-    else throw new Error('Usage: npm run outreach:prepare -- @profile [--wait] [--send-dm] [--json], or outreach:list / outreach:status -- PROSPECT_ID');
+    else throw new Error('Usage: npm run outreach:intro -- @profile [--send-dm], or outreach:prepare -- @profile --seller-replied [--wait] [--send-dm] [--json], or outreach:list / outreach:status -- PROSPECT_ID');
   }
+  mode??='prepare';
+  if(mode==='intro'){
+    if(waiting || sellerReplied)throw new Error('Use outreach:prepare after a positive reply.');
+    const target=normalizeOutreachProfile(profile);
+    const result={profileHandle:target.handle,previewUrl:PUBLIC_DEMO,outreachDraft:introductionDraft()};
+    if(sendDM)result.dmStatus=await sendIntroductionDM({root,profile:target});
+    log(json?JSON.stringify(result,null,2):result.outreachDraft+(result.dmStatus?'\nInstagram DM: '+result.dmStatus:''));
+    return result;
+  }
+  if(mode==='prepare'&&!sellerReplied)throw new Error('Start with outreach:intro. For personalised preparation after a positive reply, add --seller-replied.');
+  if(sendDM)waiting=true;
   if(!Number.isSafeInteger(minutes)||minutes<1||minutes>120)throw new Error('Wait between 1 and 120 minutes.');
   if(sendDM && mode!=='prepare')throw new Error('Use --send-dm with a named Instagram profile.');
   if(mode==='prepare')normalizeOutreachProfile(profile);

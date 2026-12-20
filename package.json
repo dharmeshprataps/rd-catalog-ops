@@ -22,6 +22,7 @@
     "bridge:start": "node scripts/mac-tryon-bridge.mjs",
     "instagram:worker:check": "node scripts/mac-instagram-bridge.mjs --check",
     "instagram:worker:start": "node scripts/mac-instagram-bridge.mjs",
+    "outreach:intro": "node scripts/prepare-outreach.mjs --intro",
     "outreach:prepare": "node scripts/prepare-outreach.mjs",
     "outreach:list": "node scripts/prepare-outreach.mjs --list",
     "outreach:status": "node scripts/prepare-outreach.mjs --status",

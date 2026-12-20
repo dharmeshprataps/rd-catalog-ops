@@ -2,11 +2,11 @@ import {test, expect} from '@playwright/test';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {sendCatalogueDM} from '../../../scripts/lib/outreach-dm.mjs';
+import {sendCatalogueDM, sendIntroductionDM, PUBLIC_DEMO, introductionDraft} from '../../../scripts/lib/outreach-dm.mjs';
 
 async function fixture(browser, {loseConfirmation = false, race = false} = {}) {
   const root = await mkdtemp(join(tmpdir(),'catalogue-dm-'));
-  const previewUrl = 'https://catalogue.example/preview/fixture';
+  const previewUrl = PUBLIC_DEMO + 'preview/fixture';
   const result = {prospect:{id:'fixture',profileUrl:'https://www.instagram.com/sample.shop/',profileHandle:'sample.shop',status:'ready'},
     previewUrl,outreachDraft:'Hello from the studio!\n\nHere is your catalogue: '+previewUrl};
   let recipient = 'sample.shop', visits = 0, arrivals = 0, release;
@@ -35,7 +35,8 @@ async function fixture(browser, {loseConfirmation = false, race = false} = {}) {
     return context;
   };
   const send = () => sendCatalogueDM({root,result,launch});
-  return {send, submissions, result, visits: () => visits, recipient: value => { recipient = value; },
+  const intro = () => sendIntroductionDM({root, profile:{handle:'sample.shop',url:result.prospect.profileUrl}, launch});
+  return {send, intro, submissions, result, visits: () => visits, recipient: value => { recipient = value; },
     cleanup: () => rm(root,{recursive:true,force:true})};
 }
 
@@ -73,5 +74,17 @@ test('two simultaneous commands for the same shop submit only once', async ({bro
     expect(await f.send()).toBe('already-submitted');
     expect(f.submissions).toEqual([f.result.outreachDraft]);
     expect(f.visits()).toBe(2);
+  } finally { await f.cleanup(); }
+});
+
+test('the shared demo intro and a subsequent requested preview each send once', async ({browser}) => {
+  const f = await fixture(browser);
+  try {
+    expect(await f.intro()).toBe('submitted');
+    expect(await f.intro()).toBe('already-submitted');
+    expect(await f.send()).toBe('submitted');
+    expect(await f.intro()).toBe('already-submitted');
+    expect(await f.send()).toBe('already-submitted');
+    expect(f.submissions).toEqual([introductionDraft(),f.result.outreachDraft]);
   } finally { await f.cleanup(); }
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {createOutreachClient,normalizeOutreachProfile} from '../scripts/prepare-outreach.mjs';
+import {main,createOutreachClient,normalizeOutreachProfile} from '../scripts/prepare-outreach.mjs';
 const settings={TRYON_SITE_ORIGIN:'https://catalog.example',TRYON_BRIDGE_SECRET:'x'.repeat(64)};
 const prospect=overrides=>({id:randomUUID(),profileHandle:'sample.shop',profileUrl:'https://www.instagram.com/sample.shop/',shopSlug:'ig-sample-shop',previewToken:'a'.repeat(64),previewPath:`/preview/${'a'.repeat(64)}`,status:'preparing',job:{id:randomUUID(),status:'queued',limit:30,collected:0,analyzed:0,total:0,created:0,reused:0,error:''},...overrides});
 test('outreach accepts a handle or profile URL and rejects non-profile targets before sending',async()=>{
@@ -33,4 +33,14 @@ test('list and status read the registered prospect without submitting a fresh pr
   const p=prospect({status:'revoked'}),calls=[],client=createOutreachClient({settings,fetch:async(url,options)=>{calls.push({url,data:JSON.parse(options.body)});return Response.json(url.endsWith('/list')?{prospects:[p]}:{prospect:p});}});
   const all=await client.list(),one=await client.status(p.id);assert.equal(all[0].prospect.id,p.id);assert.equal(one.prospect.id,p.id);
   assert.match(calls[0].url,/\/list$/);assert.deepEqual(calls[0].data,{});assert.match(calls[1].url,/\/status$/);assert.deepEqual(calls[1].data,{prospectId:p.id});
+});
+
+test('first contact shows both prices and the public demo without a bridge or import', async()=>{
+  const draft=await main(['--intro','@sample.shop'],{root:'/nonexistent-outreach-fixture',environment:{},log:()=>{},fetch:()=>assert.fail('unexpected bridge call')});
+  assert.match(draft.outreachDraft,/Pehla mahina ₹99, phir ₹149\/month/);
+  assert.equal(new URL(draft.previewUrl).pathname,'/');
+  assert.ok(draft.outreachDraft.includes(draft.previewUrl));
+  assert.equal(draft.dmStatus,undefined);
+  await assert.rejects(main(['@sample.shop','--send-dm']),/after a positive reply/);
+  await assert.rejects(main(['--intro','--list','@sample.shop']),/one outreach action/);
 });

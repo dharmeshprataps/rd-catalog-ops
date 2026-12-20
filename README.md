@@ -60,11 +60,11 @@ The worker is a foreground process. Keep the Mac awake and the worker running fo
 
 An operator can also prepare a shop before its first sign-in through the private bridge's `provision` command, then queue a test with `start`. That handover flow is tied to a hash of the intended account email and receives its real owner only after Sites verifies that account at sign-in. A prepared shop cannot replace an account's existing shop or be reassigned after claiming. Operator commands require the private bridge credential; they are not seller or public browser endpoints.
 
-### Automatic outreach preparation
+### Demo-first outreach
 
-For a new outreach prospect, run `npm run outreach:prepare -- @sellerhandle`. This creates or reuses a prospect, queues the first **30 accessible posts** in profile order (including pinned posts), and produces a separate read-only preview when the import completes. No seller email, sign-up or studio approval is needed to prepare and share that sample. Commercial details remain unconfirmed; normal seller drafts are not published to expose the demo.
+Start with `npm run outreach:intro -- @sellerhandle` for the shared public demo and offer. After a positive reply, run `npm run outreach:prepare -- @sellerhandle --seller-replied`. This creates or reuses a prospect, queues the first **30 accessible posts** in profile order (including pinned posts), and produces a separate read-only preview when the import completes. No seller email, sign-up or studio approval is needed to prepare and share that sample. Commercial details remain unconfirmed; normal seller drafts are not published to expose the demo.
 
-Use `--wait` to wait for the ready result and suggested outreach text, `outreach:list` to see registered prospects, and `outreach:status -- PROSPECT_ID` to check an existing preparation. The workflow never sends messages or detects DMs sent outside it. Re-running the same handle reuses its original prospect/import instead of repeating account-backed analysis. See [the outreach runbook](docs/OUTREACH_RUNBOOK.md).
+Use `--wait` to wait for the ready result and suggested outreach text, `outreach:list` to see registered prospects, and `outreach:status -- PROSPECT_ID` to check an existing preparation. Sending requires an explicit `--send-dm` for a named shop. Replies are reviewed manually. Re-running the same handle reuses its original prospect/import instead of repeating account-backed analysis. See [the outreach runbook](docs/OUTREACH_RUNBOOK.md).
 
 The queue supports a bounded backlog with one processing import and five actual starts per rolling day. Offline or capacity-waiting work remains queued. Account limits and source-access failures remain visible; interrupted analysis does not automatically restart. Try-on remains separate.
 

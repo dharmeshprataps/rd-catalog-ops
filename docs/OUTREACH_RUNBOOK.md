@@ -1,11 +1,13 @@
 # Outreach catalogue preparation
 
-Adding an Instagram seller to the outreach workflow creates or reuses a prospect and queues a 30-post import automatically. A completed import produces an unlisted, read-only preview. No studio approval, seller account or owner email is needed to prepare the sample.
+For first contact, run `npm run outreach:intro -- @sellerhandle`. This drafts the shared public demo link, the first-month and renewal prices, and a question asking whether the seller wants their own preview. Add `--send-dm` only for an authorized recipient. Neither the intro draft nor the send queues an import. Existing personal-send receipts also suppress an unnecessary introduction.
+
+After a positive reply, explicitly select personalised preparation. It creates or reuses a prospect and queues a 30-post import. A completed import produces an unlisted, read-only preview. No studio approval, seller account or owner email is needed to prepare the sample.
 
 ## Prepare a seller
 
 ```sh
-npm run outreach:prepare -- @sellerhandle
+npm run outreach:prepare -- @sellerhandle --seller-replied
 ```
 
 The command accepts an Instagram handle or complete HTTPS profile URL. It returns the prospect ID, current state and preview link. The default prepares a draft for manual delivery. While preparation is pending, do not present the link as a finished catalogue.
@@ -13,7 +15,7 @@ The command accepts an Instagram handle or complete HTTPS profile URL. It return
 To wait for completion and receive a suggested message containing the ready link:
 
 ```sh
-npm run outreach:prepare -- @sellerhandle --wait
+npm run outreach:prepare -- @sellerhandle --seller-replied --wait
 ```
 
 The wait is bounded to 60 minutes by default; `--wait-minutes 120` changes the bound. Timing out does not cancel the server job or restart its analysis. Use `--json` for structured output in an operator script.
@@ -55,10 +57,10 @@ For the pilot, the studio assists the retailer through handover on their phone:
 
 ## Trigger boundary
 
-This is the first step of our outreach workflow, not an Instagram DM watcher. Register a prospect with the preparation command whenever beginning authorized outreach. Messages sent manually outside the workflow cannot automatically trigger preparation. Sending requires the explicit option described below.
+This is the first step of our outreach workflow, not an Instagram DM watcher. The operator reads the seller’s reply and starts preparation when they ask for a preview. Messages sent manually outside the workflow cannot automatically trigger preparation. Sending requires the explicit option described below.
 
 ## Send the ready draft to one named Instagram shop
 
-Run `npm run outreach:prepare -- @sellerhandle --send-dm` on the Mac. The option waits for a ready catalogue, opens the named shop from the existing InstagramMediaQueue browser session, verifies its handle against the conversation header and submits the generated catalogue message. The Instagram session must belong to the intended sending account and use the English messaging controls. An unavailable Message button, a changed header, an existing draft or a login challenge stops delivery.
+Run `npm run outreach:prepare -- @sellerhandle --seller-replied --send-dm` on the Mac. The option waits for a ready catalogue, opens the named shop from the existing InstagramMediaQueue browser session, verifies its handle against the conversation header and submits the generated catalogue message. The Instagram session must belong to the intended sending account and use the English messaging controls. An unavailable Message button, a changed header, an existing draft or a login challenge stops delivery.
 
 A private receipt under `workspace/outreach/dm/` prevents a repeat submission from this checkout. Preserve this directory across restarts. If submission is uncertain, inspect the conversation in Instagram. The command leaves the receipt in place rather than retrying a potentially delivered message. A submitted status means the web UI displayed the outgoing message; it does not confirm the seller received or read it. List, status and ordinary preparation continue to work without Instagram messaging.
