@@ -1,6 +1,6 @@
 /** Independent v2 HTTP application, mounted beside the existing catalogue. */
 import {json,fail,errorResponse,sameOrigin,readJson,strictObject,textField,first,run,uuid,nowIso} from './core.mjs';
-import {handleAuthRequest,requireUser,requireMembership,resolveUser,createShop,listShops} from './auth.mjs';
+import {handleAuthRequest,requireUser,requireMembership,resolveUser,createShop,listShops,onboardingDirectory} from './auth.mjs';
 import {handleCatalog} from './catalog.mjs';
 import {handleStorefront} from './storefront.mjs';
 import {handleMedia} from './media.mjs';
@@ -23,6 +23,10 @@ export async function handleV2(request,env={}){
   const publicRoute=/^storefront\/([a-z0-9-]+)(\/events)?$/.exec(path);
   if(publicRoute){if(publicRoute[2]&&request.method==='POST')return await recordMetric(request,env,publicRoute[1]);return await handleStorefront(request,env,publicRoute[1]);}
   const user=await requireUser(request,env);
+  if(path==='shops/onboarding-directory'){
+   if(request.method!=='GET')fail(405,'Use GET to read your shops.','method_not_allowed');
+   return json(await onboardingDirectory(env,user.id,new URL(request.url).searchParams));
+  }
   if(path==='shops'&&request.method==='GET')return json({shops:await listShops(env,user.id)});
   if(path==='shops'&&request.method==='POST')return json({shop:await createShop(env,user.id,await readJson(request))},201);
   const match=/^shops\/([^/]+)(?:\/(.*))?$/.exec(path);if(!match)fail(404,'This catalogue action is unavailable.','not_found');

@@ -78,7 +78,7 @@ test('an existing seller accepts the exact invitation after wrong-password retry
  const f=await fixture(t),target=await(await f.signup('operator@example.test')).json(),registered=await f.signup(),seller=await registered.json();
  const invitation=await createInvitation(f.env,{shopId:target.shop.id,email:seller.user.email},f.options),exchanged=await f.call('auth/invitation',{method:'POST',data:{token:invitation.token}}),pending=f.cookies(exchanged);
  const failed=await f.call('auth/login',{method:'POST',cookie:pending,data:{email:seller.user.email,password:'incorrect password'}});assert.equal(failed.status,401);assert.equal(failed.headers.getSetCookie().length,0);assert.equal((await(await f.call('session',{cookie:pending})).json()).pendingInvitation,true);
- const response=await f.call('auth/login',{method:'POST',cookie:pending,data:{email:seller.user.email,password}});assert.equal(response.status,200);const data=await response.json();assert.equal(data.shop.id,target.shop.id);assert.equal(data.shops.length,2);assert.ok(data.shops.some(shop=>shop.id===seller.shop.id));
+ const response=await f.call('auth/login',{method:'POST',cookie:pending,data:{email:seller.user.email,password}});assert.equal(response.status,200);const data=await response.json();assert.equal(data.shop.id,target.shop.id);assert.equal(data.acceptedShopId,target.shop.id);assert.equal(data.shops.length,2);assert.ok(data.shops.some(shop=>shop.id===seller.shop.id));
 });
 test('invitations are request-idempotent, bounded, tamper-resistant and cannot grant a different account',async t=>{
  const f=await fixture(t),target=await(await f.signup('operator@example.test')).json(),sellerResponse=await f.signup(),seller=await sellerResponse.json(),otherResponse=await f.signup('other@example.test'),requestId=randomUUID();
@@ -101,4 +101,23 @@ test('racing retries of one operator invitation never revoke their shared author
  const invitations=await Promise.all([createInvitation(f.env,data,f.options),createInvitation(f.env,data,f.options)]);assert.deepEqual(invitations[0],invitations[1]);
  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_invitations').get().n,1);assert.equal(f.db.prepare('SELECT revoked_at FROM v2_invitations').get().revoked_at,null);
  assert.equal((await f.signup('seller@example.test',{invitationToken:invitations[0].token})).status,201);
+});
+
+test('explicit assigned shop links still work beyond the session switcher limit',async t=>{
+ const f=await fixture(t),signup=await f.signup(),cookie=f.cookies(signup),{user}=await signup.json();
+ const foreign=await(await f.signup('other@example.test')).json();
+ const add=f.db.prepare('INSERT INTO v2_shops(id,slug,name,created_at,updated_at) VALUES(?,?,?,?,?)');
+ const assign=f.db.prepare("INSERT INTO v2_memberships(shop_id,account_id,role,created_at) VALUES(?,?,'viewer',?)");
+ const stamp='2099-01-01T00:00:00Z';
+ for(let i=0;i<=100;i++){
+  const id=randomUUID(),slug='assigned-'+String(i).padStart(3,'0');
+  add.run(id,slug,slug,stamp,stamp);assign.run(id,user.id,stamp);
+ }
+ const base=await(await f.call('session',{cookie})).json();
+ assert.equal(base.shops.length,100);assert.ok(!base.shops.some(shop=>shop.slug==='assigned-100'));
+ const direct=await(await f.call('session?shopSlug=assigned-100',{cookie})).json();
+ assert.equal(direct.shops.length,100);assert.equal(direct.shop.slug,'assigned-100');assert.equal(direct.shop.membershipRole,'viewer');
+ assert.ok(direct.shops.some(shop=>shop.id===direct.shop.id));
+ const unknown=await(await f.call('session?shopSlug='+foreign.shop.slug,{cookie})).json();
+ assert.deepEqual(unknown,base);
 });

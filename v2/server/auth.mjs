@@ -27,8 +27,44 @@ export function shopSlug(value){
   return value;
 }
 export function shopView(row){return{id:row.id,slug:row.slug,name:row.name,instagramHandle:row.instagram_handle,whatsappNumber:row.whatsapp_number,description:row.description,logoAssetId:row.logo_asset_id,heroAssetId:row.hero_asset_id,draftVersion:row.draft_version,publishedRevisionId:row.published_revision_id,createdAt:row.created_at,updatedAt:row.updated_at};}
-export async function listShops(env,accountId){return(await all(env,'SELECT s.* FROM v2_shops s JOIN v2_memberships m ON m.shop_id=s.id WHERE m.account_id=? ORDER BY m.created_at,s.slug,s.id LIMIT 100',accountId)).map(shopView);}
-async function view(env,user,selectedShopId){const shops=await listShops(env,user.id);return{user,shops,shop:shops.find(shop=>shop.id===selectedShopId)||shops[0]||null};}
+const assignedShopView=row=>({...shopView(row),membershipRole:row.membership_role});
+export async function listShops(env,accountId){return(await all(env,'SELECT s.*,m.role AS membership_role FROM v2_shops s JOIN v2_memberships m ON m.shop_id=s.id WHERE m.account_id=? ORDER BY m.created_at,s.slug,s.id LIMIT 100',accountId)).map(assignedShopView);}
+async function view(env,user,selectedShopId,selectedSlug){
+ const shops=await listShops(env,user.id);
+ let selected=shops.find(shop=>selectedShopId?shop.id===selectedShopId:shop.slug===selectedSlug);
+ if(!selected&&(selectedShopId||selectedSlug)){
+  // Private invitations can assign additional shops beyond the bounded switcher.
+  const field=selectedShopId?'id':'slug';
+  const row=await first(env,`SELECT s.*,m.role AS membership_role FROM v2_shops s JOIN v2_memberships m ON m.shop_id=s.id
+   WHERE m.account_id=? AND s.${field}=?`,user.id,selectedShopId||selectedSlug);
+  if(row){
+   selected=assignedShopView(row);
+   if(shops.length===100)shops.pop();
+   shops.push(selected);
+  }
+ }
+ return {user,shops,shop:selected||shops[0]||null};
+}
+
+export async function onboardingDirectory(env,accountId,params){
+ const value=params.get('page')??'1';
+ if(!/^[1-9]\d{0,8}$/.test(value)||params.getAll('page').length>1)
+  fail(400,'Choose a valid page of shops.','invalid_page');
+ // Count and clamp in the same read, including when the last membership disappears.
+ const rows=await all(env,`WITH assigned AS (
+    SELECT s.id,s.slug,s.name,m.role FROM v2_memberships m
+    JOIN v2_shops s ON s.id=m.shop_id WHERE m.account_id=?
+  ), totals AS (SELECT COUNT(*) AS total FROM assigned),
+  bounds AS (SELECT total,MAX(1,(total+2)/3) AS pages FROM totals),
+  paging AS (SELECT total,pages,MIN(?,pages) AS page FROM bounds),
+  visible AS (SELECT * FROM assigned ORDER BY name COLLATE NOCASE,slug,id
+    LIMIT 3 OFFSET (SELECT (page-1)*3 FROM paging))
+  SELECT visible.*,paging.total,paging.pages,paging.page FROM paging LEFT JOIN visible ON 1
+  ORDER BY visible.name COLLATE NOCASE,visible.slug,visible.id`,accountId,Number(value));
+ const {total,pages,page}=rows[0];
+ return {shops:rows.filter(row=>row.id).map(({id,slug,name,role})=>({id,slug,name,role})),
+  page,totalPages:pages,totalShops:total};
+}
 async function derive(password,salt){const key=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new Uint8Array(salt.match(/../g).map(value=>parseInt(value,16))),iterations:ITERATIONS},key,256));}
 async function passwordHash(password){const salt=hex(crypto.getRandomValues(new Uint8Array(16)));return`pbkdf2-sha256:${ITERATIONS}:${salt}:${await derive(password,salt)}`;}
 async function passwordMatches(password,stored){const match=/^pbkdf2-sha256:100000:([a-f0-9]{32}):([a-f0-9]{64})$/.exec(stored||'');const actual=await derive(password,match?.[1]||'0'.repeat(32)),expected=match?.[2]||'0'.repeat(64);let difference=match?0:1;for(let i=0;i<actual.length;i++)difference|=actual.charCodeAt(i)^expected.charCodeAt(i);return difference===0;}
@@ -108,19 +144,24 @@ async function signup(request,env,data,options){
  const session=await sessionStatements(request,env,user.id,now);statements.push(...session.statements);
  try{await env.DB.batch(statements);}catch(error){if(/unique constraint|constraint failed/i.test(String(error.message)))fail(409,'That email or shop address may already be in use.','registration_conflict');throw error;}
  if(!await first(env,'SELECT id FROM v2_accounts WHERE id=?',user.id)||invite&&(await first(env,'SELECT consumed_by FROM v2_invitations WHERE id=?',invite.id))?.consumed_by!==user.id)fail(409,'Account setup could not finish. Please try again.','registration_conflict');
- return withCookies(await view(env,user,id),201,[session.cookie,...(invite?[clearPending()]:[])]);
+ return withCookies({...await view(env,user,id),acceptedShopId:invite?id:null},201,[session.cookie,...(invite?[clearPending()]:[])]);
 }
 async function login(request,env,data,options){
  strictObject(data,['email','password','invitationToken']);const email=emailAddress(data.email),password=passwordInput(data.password),now=epoch(options);await cleanup(env,now);await rateLimit(request,env,email,'login',now);
  const account=await first(env,'SELECT * FROM v2_accounts WHERE email=?',email);if(!await passwordMatches(password,account?.password_hash))fail(401,'Email or password is incorrect.','invalid_credentials');
  const user=accountView(account),token=await requestedToken(request,env,data,now);let selectedShopId;
  if(token!==undefined)selectedShopId=await acceptInvitation(env,user,token,options);
- const session=await sessionStatements(request,env,user.id,now);await env.DB.batch(session.statements);return withCookies(await view(env,user,selectedShopId),200,[session.cookie,...(token!==undefined?[clearPending()]:[])]);
+ const session=await sessionStatements(request,env,user.id,now);await env.DB.batch(session.statements);return withCookies({...await view(env,user,selectedShopId),acceptedShopId:selectedShopId??null},200,[session.cookie,...(token!==undefined?[clearPending()]:[])]);
 }
 export async function handleAuthRequest(request,env={},options={}){
  try{
   configured(env);const path=new URL(request.url).pathname.replace(/^\/api\/v2\//,'').replace(/\/$/,'');
-  if(['session','auth/session'].includes(path)&&request.method==='GET'){const user=await resolveUser(request,env,options);return json({...user?await view(env,user):{user:null,shops:[],shop:null},pendingInvitation:await hasPending(request,env,user,epoch(options))});}
+  if(['session','auth/session'].includes(path)&&request.method==='GET'){
+   const user=await resolveUser(request,env,options);
+   const slug=new URL(request.url).searchParams.get('shopSlug');
+   const selection=user?await view(env,user,null,slug&&slug.length<=60?slug:null):{user:null,shops:[],shop:null};
+   return json({...selection,pendingInvitation:await hasPending(request,env,user,epoch(options))});
+  }
   if(request.method!=='POST')fail(405,'Use POST for account changes.','method_not_allowed');sameOrigin(request);const data=await readJson(request,4096),now=epoch(options);
   if(path==='auth/signup')return await signup(request,env,data,options);
   if(path==='auth/login')return await login(request,env,data,options);

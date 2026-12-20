@@ -5,6 +5,7 @@ import {fixture,secret} from './helpers.mjs';
 import {handleV2} from '../server/app.mjs';
 import {putAsset} from '../server/media.mjs';
 import {png,mp4} from './media-fixtures.mjs';
+import {shopActionUrl} from '../web/shop-board.mjs';
 
 async function setup(t){
  const f=await fixture(t);f.setTime(Date.now());const registration=await f.signup(),cookie=f.cookies(registration),identity=await registration.json();
@@ -82,4 +83,42 @@ test('overview lookup failures are bounded errors rather than fabricated zero pr
  const f=await setup(t),prepare=f.env.DB.prepare.bind(f.env.DB);
  f.env.DB.prepare=sql=>{if(sql.includes('AS imports_paused'))throw Error('private database location '+secret);return prepare(sql);};
  const response=await f.call('onboarding');assert.equal(response.status,503);const result=await response.json();assert.equal(result.onboarding,undefined);assert.equal(result.error.code,'temporarily_unavailable');assert.ok(!JSON.stringify(result).includes(secret));
+});
+
+test('board progress agrees with the publish check without loading garment descriptions, galleries or collections',async t=>{
+ const f=await setup(t);
+ const photo=await putAsset(f.env,f.shop.id,{bytes:png()});
+ const product=await f.create({title:'Gallery dress',status:'active',coverAssetId:photo.id,media:[{assetId:photo.id}]});
+ async function compare(){
+  const response=await f.call('readiness');
+  assert.equal(response.status,200);
+  const {readiness}=await response.json();
+  const prepare=f.env.DB.prepare.bind(f.env.DB),queries=[];
+  f.env.DB.prepare=sql=>{queries.push(sql);return prepare(sql);};
+  let overview;
+  try{overview=await f.get();}finally{f.env.DB.prepare=prepare;}
+  assert.deepEqual(overview.publication,{ready:readiness.ready,blockers:readiness.blockers});
+  assert.ok(queries.every(sql=>!/v2_collections|v2_collection_products|v2_themes|v2_product_measurements|SELECT p\.\*/i.test(sql)));
+ }
+ await compare();
+ await f.contact();
+ await compare();
+ // The same ready shop asset is no longer in this product's gallery.
+ f.db.prepare('DELETE FROM v2_product_media WHERE product_id=? AND asset_id=?').run(product.id,photo.id);
+ await compare();
+ const overview=await f.get();
+ assert.equal(overview.nextAction.productId,product.id);
+});
+
+test('board actions retain both identities for every supported shop slug',()=>{
+ const shop={id:randomUUID(),slug:'bridal--studio'},productId=randomUUID();
+ const url=new URL(shopActionUrl(shop,{view:'collection',productId}),'https://catalog-v2.example');
+ assert.equal(url.pathname,'/v2/seller/bridal--studio');
+ assert.equal(url.searchParams.get('shopId'),shop.id);
+ assert.equal(url.searchParams.get('edit'),productId);
+ assert.equal(url.searchParams.get('view'),'collection');
+ const settings=new URL(shopActionUrl(shop,{view:'settings',field:'whatsappNumber'}),url);
+ assert.equal(settings.searchParams.get('field'),'whatsappNumber');
+ assert.equal(settings.searchParams.get('edit'),null);
+ assert.throws(()=>shopActionUrl({...shop,slug:'different/shop'}));
 });

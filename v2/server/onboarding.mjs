@@ -1,7 +1,6 @@
 /** Saved-state setup guidance. Reading this projection never starts work or records completion. */
-import {first,fail} from './core.mjs';
+import {all,first,fail} from './core.mjs';
 import {requireMembership} from './auth.mjs';
-import {draftSnapshot} from './storefront.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
 
 const COUNTS_SQL = `SELECT
@@ -25,10 +24,33 @@ function contentAction(counts) {
  return {view:'media',label:'Upload original photos'};
 }
 
+// The overview needs only the selected cover and branding assets. Full galleries,
+// garment descriptions, collections and theme settings belong to the storefront.
+async function setupReadiness(env,shop) {
+ const [products,branding]=await Promise.all([
+  all(env,`SELECT p.id,p.title,p.cover_asset_id,a.id AS linked_cover
+    FROM v2_products p
+    LEFT JOIN v2_product_media m ON m.product_id=p.id AND m.asset_id=p.cover_asset_id
+    LEFT JOIN v2_assets a ON a.id=m.asset_id AND a.shop_id=p.shop_id AND a.kind='photo' AND a.validation_status='ready'
+    WHERE p.shop_id=? AND p.status='active' ORDER BY p.sort_order,p.created_at,p.id LIMIT 501`,shop.id),
+  all(env,"SELECT id FROM v2_assets WHERE shop_id=? AND id IN (?,?) AND kind='photo' AND validation_status='ready'",shop.id,shop.logo_asset_id,shop.hero_asset_id),
+ ]);
+ if(products.length>500)fail(429,'This shop has reached its 500-product allowance.','product_limit');
+ const photo=id=>({id,kind:'photo',validationStatus:'ready'});
+ const brandPhoto=id=>branding.some(asset=>asset.id===id)?photo(id):null;
+ return assessPublicationReadiness({
+  shop:{name:shop.name,whatsappNumber:shop.whatsapp_number,
+   logoAssetId:shop.logo_asset_id,logo:brandPhoto(shop.logo_asset_id),
+   heroAssetId:shop.hero_asset_id,hero:brandPhoto(shop.hero_asset_id)},
+  products:products.map(row=>({id:row.id,title:row.title,coverAssetId:row.cover_asset_id,
+   media:row.linked_cover?[photo(row.linked_cover)]:[]})),
+ });
+}
+
 export async function readOnboarding(env,user,shopId) {
  const shop=await requireMembership(env,user.id,shopId);
- const [snapshot,row,draftProduct]=await Promise.all([
-  draftSnapshot(env,shop),
+ const [readiness,row,draftProduct]=await Promise.all([
+  setupReadiness(env,shop),
   first(env,COUNTS_SQL,...Array(9).fill(shop.id)),
   first(env,"SELECT id FROM v2_products WHERE shop_id=? AND status='draft' ORDER BY created_at,id LIMIT 1",shop.id),
  ]);
@@ -41,7 +63,7 @@ export async function readOnboarding(env,user,shopId) {
   ['products','products'],['draftProducts','draft_products'],['activeProducts','active_products'],
   ['importsActive','imports_active'],['importsPaused','imports_paused'],
  ].map(([name,key])=>[name,Number(row[key])]));
- const readiness=assessPublicationReadiness(snapshot),check=id=>readiness.checks.find(item=>item.id===id);
+ const check=id=>readiness.checks.find(item=>item.id===id);
  const named=check('shop_name'),contact=check('whatsapp'),covers=check('covers'),products=check('products'),branding=check('branding');
  const published=Boolean(current.published_revision_id),canEdit=['owner','editor'].includes(current.membership_role);
  const hasContact=named.complete&&contact.complete,hasContent=counts.readyPhotos>0;

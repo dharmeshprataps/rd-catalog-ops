@@ -15,6 +15,8 @@ This is a new application inside the same repository. `/v2` and `/api/v2` use on
 
 Seller: `/v2`, `/v2/seller`, `/v2/seller/:slug`. Public shop: `/v2/s/:slug`. Static application assets: `/v2/assets/*`.
 
+The seller onboarding directory is a read-only `GET /api/v2/shops/onboarding-directory?page=1`. It returns `{shops:[{id,slug,name,role}],page,totalPages,totalShops}` for the current account. Each page contains at most three explicit memberships, ordered by shop name, slug and ID. An empty list uses page 1. A page past the end resolves to the last available page. Cards read saved setup through the existing shop-scoped onboarding route. The optional `shopSlug` on `GET /api/v2/session` includes an explicitly assigned deep-linked shop in the switcher even when it falls outside the default list.
+
 Authentication: POST `/api/v2/auth/signup`, `/login`, `/logout`; GET `/api/v2/session`.
 
 Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/readiness`, `/onboarding`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.

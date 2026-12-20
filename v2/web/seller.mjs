@@ -1,15 +1,20 @@
 import { api, shopApi } from './api.mjs';
 import { $, $$, escape, icon, setError, toast, buttonBusy, emptyState } from './dom.mjs';
-import { renderCollection } from './products.mjs';
+import { renderCollection, openProductEditor } from './products.mjs';
 import { renderMedia, renderImports, renderSettings } from './workspace.mjs';
 import { renderWebsite } from './website.mjs';
 import { renderStorefront } from './storefront.mjs';
 import { mountOnboarding } from './onboarding.mjs';
+import { mountShopBoard } from './shop-board.mjs';
 const NAV = [['collection', 'Collection'], ['media', 'Media'], ['website', 'Website'], ['imports', 'Imports'], ['settings', 'Settings']];
 export async function startSeller(root) {
     document.title = 'rd.ai studio · Seller workspace';
-    let session = null, shop = null, view = 'collection', dirty = false, cleanup = null, epoch = 0, authBusy = false, pendingToken = '', queuedToken = '', mode = 'login';
+    let session = null, shop = null, view = 'collection', dirty = false, cleanup = null, epoch = 0, authBusy = false, pendingToken = '', queuedToken = '', mode = 'login', pendingAction = null;
     const routeSlug = () => location.pathname.match(/^\/v2\/seller\/([^/]+)\/?$/)?.[1] || '';
+    const routeAction = () => {
+        const query = new URLSearchParams(location.search), requested = query.get('view');
+        return {view: NAV.some(([id]) => id === requested) ? requested : 'collection', productId: /^[a-f0-9-]{36}$/i.test(query.get('edit') || '') ? query.get('edit') : null, field: ['name', 'whatsappNumber', 'add-product', 'pick-logo', 'pick-hero'].includes(query.get('field')) ? query.get('field') : null, shopId: query.get('shopId')};
+    };
     const fragmentToken = () => { const token = new URLSearchParams(location.hash.slice(1)).get('invite'); return /^[a-f0-9]{64}$/.test(token || '') ? token : ''; };
     const context = { shop: null, products: [], assets: [], collections: [], navigate, refresh, refreshShop, preview, setDirty(value) { dirty = value; const status = $('#draft-state'); if (status)
             status.textContent = value ? 'Unsaved changes' : 'Saved to your workspace'; }, saveWebsite: null };
@@ -20,12 +25,14 @@ export async function startSeller(root) {
         dialog.remove();
     } };
     const loading = () => { root.innerHTML = '<main id="main" class="initial-state"><span class="loader" aria-hidden="true"></span><p>Opening your workspace…</p></main>'; };
-    async function begin(preferredId) {
+    async function begin(preferredShop) {
+        let preferredId = preferredShop?.id;
         const run = ++epoch;
         closePrivateDialogs();
         cleanup?.();
         cleanup = null;
         context.saveWebsite = null;
+        pendingAction = null;
         dirty = false;
         loading();
         try {
@@ -37,7 +44,8 @@ export async function startSeller(root) {
                     return;
                 history.replaceState(null, '', location.pathname + location.search);
             }
-            let data = await api('/session');
+            const requestedSlug = preferredShop?.slug || routeSlug();
+            let data = await api('/session' + (requestedSlug ? '?shopSlug=' + encodeURIComponent(requestedSlug) : ''));
             if (run !== epoch)
                 return;
             if (data.pendingInvitation && data.user) {
@@ -60,13 +68,26 @@ export async function startSeller(root) {
             }
             session = data;
             const slug = routeSlug();
+            const query = new URLSearchParams(location.search);
+            if (!preferredId && !slug && (query.get('view') === 'shops' || data.shops.length > 1)) {
+                shop = null;
+                context.shop = null;
+                history.replaceState(null, '', '/v2/seller?view=shops' + (query.has('page') ? '&page=' + encodeURIComponent(query.get('page')) : ''));
+                renderBoard();
+                return;
+            }
             shop = preferredId ? data.shops.find(s => s.id === preferredId) : slug ? data.shops.find(s => s.slug === slug) : data.shop || data.shops[0];
+            const action = preferredId && slug !== shop?.slug ? {view: 'collection', productId: null, field: null, shopId: null} : routeAction();
+            if (action.shopId && shop?.id !== action.shopId)
+                shop = null;
             if (!shop) {
                 renderAccessError();
                 return;
             }
             context.shop = shop;
-            history.replaceState(null, '', '/v2/seller/' + encodeURIComponent(shop.slug));
+            view = action.view;
+            pendingAction = {...action, shopId: shop.id, canEdit: ['owner', 'editor'].includes(shop.membershipRole)};
+            history.replaceState(null, '', '/v2/seller/' + encodeURIComponent(shop.slug) + '?view=' + view);
             await refreshData();
             if (run !== epoch)
                 return;
@@ -100,7 +121,7 @@ export async function startSeller(root) {
             const result = await api('/auth/' + mode, { method: 'POST', data: { email: form.elements.email.value.trim(), password: form.elements.password.value } });
             form.elements.password.value = '';
             pendingToken = '';
-            await begin(result.shop?.id);
+            await begin(result.acceptedShopId && result.acceptedShopId === result.shop?.id ? result.shop : undefined);
         }
         catch (error) {
             setError($('#auth-error', root), error);
@@ -119,36 +140,81 @@ export async function startSeller(root) {
             }
         } };
     }
-    function renderAccessError() {
+    function renderBoard() {
+        const board = mountShopBoard(root, {user: session.user, onSignOut: signOut, onCreateShop: () => {
+            cleanup?.();
+            cleanup = null;
+            epoch++;
+            renderAccessError({creating: true});
+        }});
+        cleanup = () => board.dispose();
+        board.refresh();
+    }
+    function renderAccessError({creating: create = false} = {}) {
         const empty=!session.shops.length;
-        root.innerHTML = `<main id="main" class="initial-state"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">YOUR SHOP WORKSPACE</p><h1>${empty?'Create your own corner.':'This shop isn’t linked to your account.'}</h1><p>${empty?'You are signed in. Create a private shop, or open the invitation for a shop you have been given access to.':'Open the private invitation for this shop, or choose one of your own saved shops.'}</p><div class="access-shops">${session.shops.map(s => `<a class="button secondary" href="/v2/seller/${escape(s.slug)}">${escape(s.name)}</a>`).join('')}</div><button class="button primary" id="access-create-shop">Create my own shop</button><form id="new-shop-form" class="panel create-shop-form" hidden><h2>Your new shop</h2><p class="helper">This creates a separate private shop for your account. It does not claim the shop in a shared link.</p><label class="field">Shop name<input name="name" required maxlength="100" autocomplete="organization"></label><label class="field">Shop address<input name="slug" required minlength="3" maxlength="60" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" autocapitalize="none" spellcheck="false" placeholder="your-shop-name"><small>Lowercase letters, numbers and hyphens. This address belongs to your new shop.</small></label><p id="create-shop-error" class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Create private shop</button><button type="button" class="quiet-link" data-cancel-create-shop>Cancel</button></form><button class="quiet-link" id="access-signout">Use another account</button></main>`;
+        root.innerHTML = `<main id="main" class="initial-state"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">YOUR SHOP WORKSPACE</p><h1>${create?'Create another private shop.':empty?'Create your own corner.':'This shop isn’t linked to your account.'}</h1><p>${create?'Give this collection its own private workspace, shop address and website.':empty?'You are signed in. Create a private shop, or open the invitation for a shop you have been given access to.':'Open the private invitation for this shop, or choose one of your own saved shops.'}</p><a class="quiet-link" href="/v2/seller?view=shops">All assigned shops</a><div class="access-shops">${create?'':session.shops.map(s => `<a class="button secondary" href="/v2/seller/${escape(s.slug)}">${escape(s.name)}</a>`).join('')}</div><button class="button primary" id="access-create-shop">Create my own shop</button><form id="new-shop-form" class="panel create-shop-form" hidden><h2>Your new shop</h2><p class="helper">This creates a separate private shop for your account. It does not claim the shop in a shared link.</p><label class="field">Shop name<input name="name" required maxlength="100" autocomplete="organization"></label><label class="field">Shop address<input name="slug" required minlength="3" maxlength="60" pattern="[a-z0-9](?:[a-z0-9]|-){1,58}[a-z0-9]" autocapitalize="none" spellcheck="false" placeholder="your-shop-name"><small>Lowercase letters, numbers and hyphens. This address belongs to your new shop.</small></label><p id="create-shop-error" class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Create private shop</button><button type="button" class="quiet-link" data-cancel-create-shop>Cancel</button></form><button class="quiet-link" id="access-signout">Use another account</button></main>`;
         $('#access-signout', root).onclick = signOut;
         const form=$('#new-shop-form',root),open=$('#access-create-shop',root),submit=$('button[type="submit"]',form),accessEpoch=epoch,accessAccount=session.user.id;let creating=false;
         const currentAccess=()=>form.isConnected&&epoch===accessEpoch&&session?.user?.id===accessAccount;
         open.onclick=()=>{form.hidden=false;open.hidden=true;form.elements.name.focus();};
-        $('[data-cancel-create-shop]',form).onclick=()=>{if(creating)return;form.hidden=true;open.hidden=false;open.focus();};
+        $('[data-cancel-create-shop]',form).onclick=()=>{if(creating)return;if(create){begin();return;}form.hidden=true;open.hidden=false;open.focus();};
         form.onsubmit=async event=>{
             event.preventDefault();if(creating||!form.reportValidity())return;creating=true;buttonBusy(submit,true,'Creating…');setError($('#create-shop-error',form),'');const data={name:form.elements.name.value.trim(),slug:form.elements.slug.value.trim()};
             form.elements.name.disabled=true;form.elements.slug.disabled=true;
-            const existing=async()=>{const {shops}=await api('/shops');return shops.find(item=>item.slug===data.slug&&item.name===data.name);};
+            const existing=async()=>{const result=await api('/session?shopSlug='+encodeURIComponent(data.slug));return result.shop?.slug===data.slug&&result.shop.name===data.name&&result.shop.membershipRole==='owner'?result.shop:null;};
+            const openCreated=async assigned=>{history.replaceState(null,'','/v2/seller/'+encodeURIComponent(assigned.slug)+'?view=collection');await begin(assigned);};
             try{
                 // Reconcile this exact chosen address before repeating a request.
-                const prior=await existing();if(!currentAccess())return;if(prior){await begin(prior.id);return;}
-                let result;try{result=await api('/shops',{method:'POST',data});}catch(error){if(!currentAccess())return;const recovered=await existing().catch(()=>null);if(!currentAccess())return;if(recovered){await begin(recovered.id);return;}throw error;}
-                if(currentAccess())await begin(result.shop.id);
+                const prior=await existing();if(!currentAccess())return;if(prior){await openCreated(prior);return;}
+                let result;try{result=await api('/shops',{method:'POST',data});}catch(error){if(!currentAccess())return;const recovered=await existing().catch(()=>null);if(!currentAccess())return;if(recovered){await openCreated(recovered);return;}throw error;}
+                if(currentAccess())await openCreated(result.shop);
             }catch(error){if(form.isConnected)setError($('#create-shop-error',form),error);}
             finally{creating=false;if(form.isConnected){buttonBusy(submit,false);form.elements.name.disabled=false;form.elements.slug.disabled=false;}}
         };
+        if(create)open.click();
     }
-    async function refreshData() { const [info, products, assets, collections] = await Promise.all([shopApi(context.shop, ''), shopApi(context.shop, 'products'), shopApi(context.shop, 'assets'), shopApi(context.shop, 'collections')]); shop = info.shop; context.shop = shop; context.products = products.products || []; context.assets = assets.assets || []; context.collections = collections.collections || []; }
-    async function refreshShop() { const info = await shopApi(context.shop, ''); shop = info.shop; context.shop = shop; const title = $('#workspace-shop-name', root); if (title)
-        title.textContent = shop.name; const link = $('#open-live-site', root); if (link)
-        { link.href = '/v2/s/' + shop.slug; link.hidden = !shop.publishedRevisionId; } const privateLink = $('#open-private-site', root); if (privateLink) privateLink.hidden = Boolean(shop.publishedRevisionId); const publish = $('#publish-state', root); if (publish)
-        publish.textContent = shop.publishedRevisionId ? 'Website published' : 'Your website is a draft'; }
+    async function refreshData() {
+        if (!context.shop || !session?.user)return false;
+        const selected = {id: context.shop.id}, run = epoch, accountId = session.user.id;
+        const [info, products, assets, collections] = await Promise.all([shopApi(selected, ''), shopApi(selected, 'products'), shopApi(selected, 'assets'), shopApi(selected, 'collections')]);
+        if (run !== epoch || session?.user?.id !== accountId || context.shop?.id !== selected.id)return false;
+        shop = info.shop;
+        context.shop = shop;
+        context.products = products.products || [];
+        context.assets = assets.assets || [];
+        context.collections = collections.collections || [];
+        return true;
+    }
+    async function refreshShop() {
+        if (!context.shop || !session?.user)return false;
+        const selected = {id: context.shop.id}, run = epoch, accountId = session.user.id;
+        const info = await shopApi(selected, '');
+        if (run !== epoch || session?.user?.id !== accountId || context.shop?.id !== selected.id)return false;
+        shop = info.shop;
+        context.shop = shop;
+        const title = $('#workspace-shop-name', root);
+        if (title)title.textContent = shop.name;
+        const link = $('#open-live-site', root);
+        if (link) {link.href = '/v2/s/' + shop.slug;link.hidden = !shop.publishedRevisionId;}
+        const privateLink = $('#open-private-site', root);
+        if (privateLink)privateLink.hidden = Boolean(shop.publishedRevisionId);
+        const publish = $('#publish-state', root);
+        if (publish)publish.textContent = shop.publishedRevisionId ? 'Website published' : 'Your website is a draft';
+        return true;
+    }
     function renderShell() {
-        root.innerHTML = `<div class="seller-app"><aside class="sidebar"><a class="wordmark" href="/v2/seller">rd<span>.</span>ai <small>STUDIO</small></a><div class="workspace-shop"><span class="shop-initial">${escape(shop.name.slice(0, 1).toUpperCase())}</span><div><strong id="workspace-shop-name">${escape(shop.name)}</strong><span>Your workspace</span></div></div>${session.shops.length > 1 ? `<label class="field shop-switcher"><span class="visually-hidden">Switch shop</span><select id="workspace-shop-select">${session.shops.map(s => `<option value="${escape(s.slug)}" ${s.id === shop.id ? 'selected' : ''}>${escape(s.name)}</option>`).join('')}</select></label>` : ''}<nav class="sidebar-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label}</span></button>`).join('')}</nav><a class="sidebar-public-link" id="open-live-site" href="/v2/s/${escape(shop.slug)}" target="_blank" rel="noopener noreferrer" ${shop.publishedRevisionId ? '' : 'hidden'}>${icon('external')} Open your website</a><button type="button" class="sidebar-public-link" id="open-private-site" ${shop.publishedRevisionId ? 'hidden' : ''}>${icon('website')} Private preview</button><div class="sidebar-account"><span class="account-avatar">${escape((session.user.displayName || session.user.email || 'S').slice(0, 1).toUpperCase())}</span><div><strong>${escape(session.user.displayName || 'Your account')}</strong><small>${escape(session.user.email)}</small></div><button id="signout" class="icon-button" aria-label="Sign out">${icon('logout')}</button></div></aside><div class="workspace-main"><header class="workspace-header"><a class="wordmark mobile-brand" href="/v2/seller">rd<span>.</span>ai</a><div class="workspace-status"><span class="status-dot ready"></span><span id="draft-state">Saved to your workspace</span></div><div class="workspace-actions"><span id="publish-state" class="helper">${shop.publishedRevisionId ? 'Website published' : 'Your website is a draft'}</span><button class="button secondary small" id="preview-saved">Preview</button><button class="button primary small" id="publish-website">Publish website</button></div></header><main id="main" class="workspace-content" tabindex="-1"></main><footer class="workspace-footer"><span>Original stories. Your own storefront.</span><span>rd.ai studio</span></footer></div><nav class="mobile-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label === 'Collection' ? 'Pieces' : label}</span></button>`).join('')}</nav></div>`;
+        root.innerHTML = `<div class="seller-app"><aside class="sidebar"><a class="wordmark" href="/v2/seller">rd<span>.</span>ai <small>STUDIO</small></a><a class="quiet-link workspace-all-shops" href="/v2/seller?view=shops" data-all-shops>All shops ${icon('chevron')}</a><div class="workspace-shop"><span class="shop-initial">${escape(shop.name.slice(0, 1).toUpperCase())}</span><div><strong id="workspace-shop-name">${escape(shop.name)}</strong><span>Your workspace</span></div></div>${session.shops.length > 1 ? `<label class="field shop-switcher"><span class="visually-hidden">Switch shop</span><select id="workspace-shop-select">${session.shops.map(s => `<option value="${escape(s.slug)}" ${s.id === shop.id ? 'selected' : ''}>${escape(s.name)}</option>`).join('')}</select></label>` : ''}<nav class="sidebar-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label}</span></button>`).join('')}</nav><a class="sidebar-public-link" id="open-live-site" href="/v2/s/${escape(shop.slug)}" target="_blank" rel="noopener noreferrer" ${shop.publishedRevisionId ? '' : 'hidden'}>${icon('external')} Open your website</a><button type="button" class="sidebar-public-link" id="open-private-site" ${shop.publishedRevisionId ? 'hidden' : ''}>${icon('website')} Private preview</button><div class="sidebar-account"><span class="account-avatar">${escape((session.user.displayName || session.user.email || 'S').slice(0, 1).toUpperCase())}</span><div><strong>${escape(session.user.displayName || 'Your account')}</strong><small>${escape(session.user.email)}</small></div><button id="signout" class="icon-button" aria-label="Sign out">${icon('logout')}</button></div></aside><div class="workspace-main"><header class="workspace-header"><a class="wordmark mobile-brand" href="/v2/seller">rd<span>.</span>ai</a><a class="icon-button mobile-board-link" href="/v2/seller?view=shops" data-all-shops aria-label="All shops">${icon('shop')}</a><div class="workspace-status"><span class="status-dot ready"></span><span id="draft-state">Saved to your workspace</span></div><div class="workspace-actions"><span id="publish-state" class="helper">${shop.publishedRevisionId ? 'Website published' : 'Your website is a draft'}</span><button class="button secondary small" id="preview-saved">Preview</button><button class="button primary small" id="publish-website">Publish website</button></div></header><main id="main" class="workspace-content" tabindex="-1"></main><footer class="workspace-footer"><span>Original stories. Your own storefront.</span><span>rd.ai studio</span></footer></div><nav class="mobile-nav" aria-label="Seller workspace">${NAV.map(([id, label]) => `<button data-nav="${id}">${icon(id)}<span>${label === 'Collection' ? 'Pieces' : label}</span></button>`).join('')}</nav></div>`;
         for (const button of $$('[data-nav]', root))
             button.onclick = () => navigate(button.dataset.nav);
+        for (const link of $$('[data-all-shops]', root))
+            link.onclick = event => {
+                if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
+                if (dirty && !confirm('You have unsaved changes. Open all shops without saving?')) {
+                    event.preventDefault();
+                    return;
+                }
+                context.setDirty(false);
+            };
         $('#signout', root).onclick = signOut;
         $('#workspace-shop-select', root)?.addEventListener('change', e => { if (dirty && !confirm('You have unsaved changes. Switch shops anyway?')) {
             e.target.value = shop.slug;
@@ -158,9 +224,9 @@ export async function startSeller(root) {
         $('#open-private-site', root).onclick = preview;
         $('#publish-website', root).onclick = publish;
     }
-    async function navigate(next, { force = false } = {}) { if (!force && next === view)
+    async function navigate(next, { force = false } = {}) { if (!NAV.some(([id]) => id === next))next='collection';if (!force && next === view)
         return; if (!force && dirty && !confirm('You have unsaved changes. Leave without saving?'))
-        return; cleanup?.(); cleanup = null; context.saveWebsite = null; dirty = false; view = next; const run = ++epoch; for (const button of $$('[data-nav]', root)) {
+        return; cleanup?.(); cleanup = null; context.saveWebsite = null; dirty = false; view = next; history.replaceState(null,'','/v2/seller/'+encodeURIComponent(context.shop.slug)+'?view='+view); const run = ++epoch; for (const button of $$('[data-nav]', root)) {
         const selected = button.dataset.nav === view;
         button.classList.toggle('selected', selected);
         if (selected)
@@ -181,6 +247,25 @@ export async function startSeller(root) {
             cleanup=()=>{setup.dispose();dispose?.();};
         } else cleanup = dispose;
         $('#draft-state', root).textContent = 'Saved to your workspace';
+        if (pendingAction?.shopId === context.shop.id && pendingAction.view === view) {
+            const action = pendingAction;
+            pendingAction = null;
+            if (action.canEdit && view === 'collection' && action.productId) {
+                try {
+                    const data = await shopApi(context.shop, 'products/' + encodeURIComponent(action.productId));
+                    if (run !== epoch || !panel.isConnected)
+                        return;
+                    openProductEditor(data.product, context);
+                }
+                catch (error) { if (run === epoch && panel.isConnected)toast(error.message, 'error'); }
+            }
+            else if (action.canEdit && view === 'collection' && action.field === 'add-product')
+                openProductEditor(null, context);
+            const selectors = {name: '#shop-settings-form [name="name"]', whatsappNumber: '#shop-settings-form [name="whatsappNumber"]', 'pick-logo': '#pick-logo', 'pick-hero': '#pick-hero'};
+            const field = action.canEdit && selectors[action.field] && $(selectors[action.field], panel);
+            if (field) { field.scrollIntoView({block: 'center', behavior: 'instant'}); field.focus({preventScroll: true}); }
+            if (view === 'website')$('#publication-readiness', panel)?.scrollIntoView({block: 'start', behavior: 'instant'});
+        }
     }
     catch (error) {
         if (run !== epoch)
@@ -188,7 +273,7 @@ export async function startSeller(root) {
         panel.innerHTML = `<div class="panel page-error"><h2>This page couldn’t load.</h2><p>${escape(error.message)}</p><button class="button secondary" id="retry-page">Try again</button></div>`;
         $('#retry-page', panel).onclick = () => navigate(view, { force: true });
     } }
-    async function refresh() { await refreshData(); await navigate(view, { force: true }); }
+    async function refresh() { if(await refreshData())await navigate(view, { force: true }); }
     async function signOut() { if (dirty && !confirm('You have unsaved changes. Sign out anyway?'))
         return; try {
         await api('/auth/logout', { method: 'POST', data: {} });
