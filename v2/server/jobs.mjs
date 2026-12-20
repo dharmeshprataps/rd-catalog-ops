@@ -21,7 +21,7 @@ export async function workerStatus(env){const row=await first(env,"SELECT * FROM
 async function capturedCounts(env,job){return first(env,"SELECT COUNT(*) AS saved,COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM v2_source_assets sa JOIN v2_assets a ON a.id=sa.asset_id WHERE sa.source_id=c.source_id AND a.shop_id=? AND a.validation_status='ready' AND a.kind='photo') THEN 1 ELSE 0 END),0) AS usable FROM (SELECT DISTINCT source_id FROM v2_captures WHERE job_id=?) c",job.shop_id,job.id);}
 export async function handleJobs(request,env,user,shopId,tail){
  await requireMembership(env,user.id,shopId);
- if(tail==='imports'&&request.method==='GET')return json({jobs:(await all(env,'SELECT * FROM v2_jobs WHERE shop_id=? ORDER BY created_at DESC,id LIMIT 50',shopId)).map(jobView),worker:await workerStatus(env)});
+ if(tail==='imports'&&request.method==='GET')return json({jobs:(await all(env,"SELECT * FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' ORDER BY created_at DESC,id LIMIT 50",shopId)).map(jobView),worker:await workerStatus(env)});
  if(tail==='imports'&&request.method==='POST'){
   const data=strictObject(await readJson(request),['profileUrl','limit','requestId']);const profileUrl=profile(data.profileUrl),limit=data.limit??DEFAULT_PROFILE_POSTS;
   if(!Number.isInteger(limit)||limit<1||limit>MAX_PROFILE_POSTS||!validId(data.requestId))fail(400,'Choose 1–100 posts and a fresh request ID.','invalid_import');
@@ -32,10 +32,14 @@ export async function handleJobs(request,env,user,shopId,tail){
   const row=await first(env,'SELECT * FROM v2_jobs WHERE id=?',id);if(!row)fail(409,'An import is already waiting. Refresh its progress.','import_conflict');return json({job:jobView(row)},201);
  }
  const m=/^imports\/([^/]+)(?:\/(cancel|retry))?$/.exec(tail);
- if(m){const row=await first(env,'SELECT * FROM v2_jobs WHERE id=? AND shop_id=?',m[1],shopId);if(!row)fail(404,'Import not found.','job_not_found');
+ if(m){const row=await first(env,"SELECT * FROM v2_jobs WHERE id=? AND shop_id=? AND kind='instagram_import'",m[1],shopId);if(!row)fail(404,'Import not found.','job_not_found');
   if(!m[2]&&request.method==='GET')return json({job:jobView(row)});
   if(request.method==='POST'){strictObject(await readJson(request),[]);if(m[2]==='cancel')await run(env,"UPDATE v2_jobs SET status='cancelled',lease_token_hash=NULL,lease_expires_at=NULL,updated_at=? WHERE id=? AND status IN ('queued','leased','blocked','partial')",nowIso(),row.id);
-   else if(m[2]==='retry'){if(!['blocked','partial','failed'].includes(row.status))fail(409,'Only a stopped import can be resumed.','job_not_retryable');await run(env,"UPDATE v2_jobs SET status='queued',attempts=0,error_code=NULL,error_message=NULL,lease_token_hash=NULL,lease_expires_at=NULL,updated_at=? WHERE id=? AND status=?",nowIso(),row.id,row.status);}
+   else if(m[2]==='retry'){
+    if(!['blocked','partial','failed'].includes(row.status))fail(409,'Only a stopped import can be resumed.','job_not_retryable');
+    const result=await run(env,"UPDATE v2_jobs SET status='queued',attempts=0,error_code=NULL,error_message=NULL,lease_token_hash=NULL,lease_expires_at=NULL,updated_at=? WHERE id=? AND shop_id=? AND kind='instagram_import' AND status=? AND NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND kind='instagram_import' AND status IN ('queued','leased') AND id<>?) AND (SELECT COUNT(*) FROM v2_jobs WHERE status='queued')<100",nowIso(),row.id,shopId,row.status,shopId,row.id);
+    if(changed(result)!==1)fail(409,'Another import is already waiting, or this import changed. Refresh before resuming.','import_conflict');
+   }
    return json({job:jobView(await first(env,'SELECT * FROM v2_jobs WHERE id=?',row.id))});
   }
  }

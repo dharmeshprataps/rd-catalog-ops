@@ -40,7 +40,14 @@ export function inspectMedia(input){
 }
 
 export function assetView(row){return row?{id:row.id,url:`/api/v2/media/${row.id}`,kind:row.kind,mimeType:row.mime_type,byteSize:row.byte_size,width:row.width,height:row.height,durationMs:row.duration_ms,provenance:row.provenance,validationStatus:row.validation_status==='uploading'?'pending':row.validation_status,createdAt:row.created_at}:null;}
-export async function queueMediaValidation(env,shopId,assetId){const stamp=nowIso();await env.DB.prepare("INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at) VALUES(?,?,'media_validation','queued','validate',? ,?,'{}',0,?,?) ON CONFLICT(shop_id,request_id) DO NOTHING").bind(uuid(),shopId,assetId,JSON.stringify({assetId}),stamp,stamp).run();}
+export async function queueMediaValidation(env,shopId,assetId,{retry=false,checks=[]}={}){
+ const stamp=nowIso(),statements=[];
+ // Recovery is deliberate: only a fresh upload of these exact original bytes
+ // can revive terminal processing. An active lease or a ready asset stays intact.
+ if(retry)statements.push(env.DB.prepare("UPDATE v2_assets SET validation_status='pending',quality_json=? WHERE id=? AND shop_id=? AND kind='video' AND provenance='seller_upload' AND validation_status IN ('pending','rejected') AND (NOT EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND request_id=?) OR EXISTS(SELECT 1 FROM v2_jobs WHERE shop_id=? AND request_id=? AND kind='media_validation' AND status IN ('failed','cancelled') AND json_extract(input_json,'$.assetId')=?))").bind(JSON.stringify({checks}),assetId,shopId,shopId,assetId,shopId,assetId,assetId));
+ statements.push(env.DB.prepare("INSERT INTO v2_jobs(id,shop_id,kind,status,stage,request_id,input_json,progress_json,attempts,created_at,updated_at) SELECT ?,?,'media_validation','queued','validate',?,?,'{}',0,?,? WHERE EXISTS(SELECT 1 FROM v2_assets WHERE id=? AND shop_id=? AND kind='video' AND provenance='seller_upload' AND validation_status='pending') ON CONFLICT(shop_id,request_id) DO UPDATE SET status='queued',stage='validate',attempts=0,error_code=NULL,error_message=NULL,lease_token_hash=NULL,lease_expires_at=NULL,progress_json='{}',updated_at=excluded.updated_at WHERE ?=1 AND v2_jobs.kind='media_validation' AND v2_jobs.status IN ('failed','cancelled') AND json_extract(v2_jobs.input_json,'$.assetId')=excluded.request_id").bind(uuid(),shopId,assetId,JSON.stringify({assetId}),stamp,stamp,assetId,shopId,retry?1:0));
+ await env.DB.batch(statements);
+}
 export async function putAsset(env,shopId,{bytes,provenance='seller_upload',sourcePostId=null,parentAssetId=null,frameTimestampMs=null,quality={},guard=null}={}){
  if(!env.BUCKET?.put)fail(503,'Media storage is temporarily unavailable.','media_unavailable');if(!ORIGINS.includes(provenance))fail(400,'This image source is not supported.','invalid_provenance');
  const checkGuard=async()=>{if(guard&&!await first(env,`SELECT 1 AS allowed WHERE (${guard.sql})`,...guard.args))fail(409,'The media job expired or was cancelled.','lease_expired');};
@@ -52,7 +59,13 @@ export async function putAsset(env,shopId,{bytes,provenance='seller_upload',sour
  }
  if(sourcePostId&&!await first(env,'SELECT id FROM v2_sources WHERE id=? AND shop_id=?',sourcePostId,shopId))fail(400,'This source belongs to a different shop.','invalid_source');
  let row=await first(env,'SELECT * FROM v2_assets WHERE shop_id=? AND sha256=?',shopId,digest);
- if(row&&row.validation_status!=='uploading')return assetView(row);
+ if(row&&row.validation_status!=='uploading'){
+  if(!guard&&provenance==='seller_upload'&&row.provenance==='seller_upload'&&row.kind==='video'&&['pending','rejected'].includes(row.validation_status)){
+   await queueMediaValidation(env,shopId,row.id,{retry:true,checks:metadata.checks});
+   row=await first(env,'SELECT * FROM v2_assets WHERE id=? AND shop_id=?',row.id,shopId);
+  }
+  return assetView(row);
+ }
  if(!row){
   const id=uuid(),key=`v2/${shopId}/assets/${digest}`;
   await env.DB.prepare(`INSERT INTO v2_assets(id,shop_id,object_key,sha256,kind,mime_type,byte_size,width,height,duration_ms,provenance,source_post_id,parent_asset_id,frame_timestamp_ms,validation_status,quality_json,created_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,'uploading',?,? WHERE (SELECT COUNT(*) FROM v2_assets WHERE shop_id=?)<1000 AND (SELECT COALESCE(SUM(byte_size),0) FROM v2_assets WHERE shop_id=?)+?<=536870912${guard?` AND (${guard.sql})`:""} ON CONFLICT(shop_id,sha256) DO NOTHING`).bind(id,shopId,key,digest,metadata.kind,metadata.mimeType,content.length,metadata.width,metadata.height,metadata.durationMs,provenance,sourcePostId,parentAssetId,frameTimestampMs,JSON.stringify({...quality,checks:metadata.checks}),stamp,shopId,shopId,content.length,...(guard?guard.args:[])).run();

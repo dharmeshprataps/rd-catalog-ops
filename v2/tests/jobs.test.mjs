@@ -166,3 +166,48 @@ test('a failed import reports actually saved source media even if its progress a
  await f.seller(`imports/${job.id}/retry`,{method:'POST',data:{}});const retry=await f.claim();await f.operator(`jobs/${retry.id}/progress`,{leaseToken:retry.leaseToken,progress:{saved:99,usable:99,total:100}});
  const blocked=await f.operator(`jobs/${retry.id}/fail`,{leaseToken:retry.leaseToken,code:'login_required'});assert.equal(blocked.status,200);const report=(await blocked.json()).job;assert.equal(report.status,'blocked');assert.equal(report.progress.saved,2);assert.equal(report.progress.usable,1);assert.equal(report.progress.total,100);
 });
+
+test('Instagram import routes cannot list or stop an uploaded video validation job',async t=>{
+ const f=await setup(t),asset=await putAsset(f.env,f.shop.id,{bytes:mp4()}),video=f.db.prepare("SELECT * FROM v2_jobs WHERE kind='media_validation'").get(),instagram=await f.create();
+ const list=await(await f.seller('imports')).json();assert.deepEqual(list.jobs.map(job=>job.id),[instagram.id]);
+ for(const [suffix,options]of [['',{}],['/cancel',{method:'POST',data:{}}],['/retry',{method:'POST',data:{}}]]){
+  const response=await f.seller('imports/'+video.id+suffix,options);assert.equal(response.status,404);assert.equal((await response.json()).error.code,'job_not_found');
+ }
+ assert.equal(f.db.prepare('SELECT status FROM v2_jobs WHERE id=?').get(video.id).status,'queued');assert.equal(f.db.prepare('SELECT validation_status FROM v2_assets WHERE id=?').get(asset.id).validation_status,'pending');
+ assert.equal((await f.claim(['media_validation'])).id,video.id);
+});
+
+test('explicit same-byte upload recovers a legacy cancelled video without reviving its old lease',async t=>{
+ const f=await setup(t),bytes=mp4();
+ const upload=async()=>{const form=new FormData();form.set('file',new Blob([bytes],{type:'video/mp4'}),'original.mp4');form.set('origin','seller_upload');const response=await f.seller('assets',{method:'POST',body:form});assert.equal(response.status,201,await response.clone().text());return(await response.json()).asset;};
+ const asset=await upload(),before=f.db.prepare('SELECT * FROM v2_assets WHERE id=?').get(asset.id),old=await f.claim(['media_validation']),proof={...await f.videoProof(bytes),assetId:asset.id};
+ f.db.prepare("UPDATE v2_jobs SET status='cancelled',lease_token_hash=NULL,lease_expires_at=NULL WHERE id=?").run(old.id);
+ const attempts=await Promise.all([upload(),upload()]);assert.ok(attempts.every(next=>next.id===asset.id&&next.validationStatus==='pending'));assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_jobs').get().n,1);assert.equal(f.objects.size,1);
+ assert.equal((await f.operator(`jobs/${old.id}/complete`,{leaseToken:old.leaseToken,result:proof})).status,409);
+ const next=await f.claim(['media_validation']);assert.equal(next.id,old.id);assert.notEqual(next.leaseToken,old.leaseToken);assert.equal((await f.operator(`jobs/${old.id}/complete`,{leaseToken:old.leaseToken,result:proof})).status,409);
+ const duplicate=await upload();assert.equal(duplicate.id,asset.id);assert.equal(f.db.prepare('SELECT lease_token_hash FROM v2_jobs WHERE id=?').get(next.id).lease_token_hash,await sha256(next.leaseToken));assert.equal(f.db.prepare('SELECT attempts FROM v2_jobs WHERE id=?').get(next.id).attempts,1);
+ assert.equal((await f.operator(`jobs/${next.id}/complete`,{leaseToken:next.leaseToken,result:proof})).status,200);assert.equal((await upload()).validationStatus,'ready');assert.equal(f.db.prepare('SELECT status FROM v2_jobs WHERE id=?').get(next.id).status,'complete');
+ const after=f.db.prepare('SELECT * FROM v2_assets WHERE id=?').get(asset.id);assert.equal(after.sha256,before.sha256);assert.equal(after.object_key,before.object_key);assert.equal(after.provenance,'seller_upload');assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_jobs').get().n,1);
+});
+
+test('failed video processing stays rejected until an explicit original reupload and keeps tenant boundaries',async t=>{
+ const f=await setup(t),bytes=mp4(),asset=await putAsset(f.env,f.shop.id,{bytes}),job=await f.claim(['media_validation']);
+ assert.equal((await f.operator(`jobs/${job.id}/fail`,{leaseToken:job.leaseToken,code:'network_error'})).status,200);assert.equal((await(await f.seller('assets')).json()).assets[0].validationStatus,'rejected');assert.equal(f.db.prepare('SELECT status FROM v2_jobs WHERE id=?').get(job.id).status,'failed');
+ const sourceAttempt=await putAsset(f.env,f.shop.id,{bytes,provenance:'instagram_original'});assert.equal(sourceAttempt.validationStatus,'rejected');assert.equal(f.db.prepare('SELECT status FROM v2_jobs WHERE id=?').get(job.id).status,'failed');
+ const other=await f.signup('other-upload@example.test'),otherCookie=f.cookies(other),form=new FormData();form.set('file',new Blob([bytes]),'original.mp4');form.set('origin','seller_upload');assert.equal((await f.seller('assets',{cookie:otherCookie,method:'POST',body:form})).status,404);
+ assert.equal(f.db.prepare('SELECT status FROM v2_jobs WHERE id=?').get(job.id).status,'failed');
+ assert.equal((await putAsset(f.env,f.shop.id,{bytes})).validationStatus,'pending');const reset=f.db.prepare('SELECT * FROM v2_jobs WHERE id=?').get(job.id);assert.equal(reset.status,'queued');assert.equal(reset.error_code,null);assert.equal(reset.lease_token_hash,null);assert.equal(reset.attempts,0);
+ const quality=JSON.parse(f.db.prepare('SELECT quality_json FROM v2_assets WHERE id=?').get(asset.id).quality_json);assert.equal(quality.rejected,undefined);assert.ok(quality.checks.includes('video_track'));assert.equal((await f.api('media/'+asset.id,{cookie:f.cookie})).status,404);
+});
+
+test('resuming an Instagram import never creates a second queued or leased import for its shop',async t=>{
+ const f=await setup(t);await f.create();const paused=await f.claim();await f.operator(`jobs/${paused.id}/progress`,{leaseToken:paused.leaseToken,progress:{saved:2,total:30}});await f.operator(`jobs/${paused.id}/fail`,{leaseToken:paused.leaseToken,code:'login_required'});
+ const active=await f.create();for(const state of ['queued','leased']){if(state==='leased')assert.equal((await f.claim()).id,active.id);const response=await f.seller(`imports/${paused.id}/retry`,{method:'POST',data:{}});assert.equal(response.status,409);assert.equal((await response.json()).error.code,'import_conflict');assert.equal(f.db.prepare('SELECT status FROM v2_jobs WHERE id=?').get(paused.id).status,'blocked');}
+ await f.seller(`imports/${active.id}/cancel`,{method:'POST',data:{}});const resumed=await f.seller(`imports/${paused.id}/retry`,{method:'POST',data:{}});assert.equal(resumed.status,200);assert.equal((await resumed.json()).job.progress.total,30);assert.equal(f.db.prepare("SELECT COUNT(*) n FROM v2_jobs WHERE kind='instagram_import' AND status IN ('queued','leased')").get().n,1);
+ assert.equal((await f.seller(`imports/${paused.id}/retry`,{method:'POST',data:{}})).status,409);
+});
+
+test('simultaneous resume requests for two stopped imports queue exactly one',async t=>{
+ const f=await setup(t),one=await f.create();f.db.prepare("UPDATE v2_jobs SET status='failed' WHERE id=?").run(one.id);const two=await f.create();f.db.prepare("UPDATE v2_jobs SET status='blocked' WHERE id=?").run(two.id);
+ const responses=await Promise.all([one,two].map(job=>f.seller(`imports/${job.id}/retry`,{method:'POST',data:{}})));assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);assert.equal(f.db.prepare("SELECT COUNT(*) n FROM v2_jobs WHERE kind='instagram_import' AND status='queued'").get().n,1);
+});

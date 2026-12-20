@@ -5,8 +5,8 @@ export async function renderMedia(root, context) {
     const data = await shopApi(context.shop, 'assets');
     context.assets = data.assets || [];
     let filter = 'all';
-    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR MEDIA LIBRARY</p><h1>Keep the originals close.</h1><p class="page-description">Photos and videos, ready for the next piece or a fresh look.</p></div><label class="button primary upload-button">${icon('plus')} Upload media<input type="file" id="library-files" multiple accept="image/jpeg,image/png,image/webp,video/mp4"></label></div><div class="panel media-upload-note"><span>${icon('image')}</span><p>Your original photos stay intact. Videos become playable after they finish processing.</p><small>Photos up to 8 MB · MP4 videos up to 25 MB</small></div><p id="library-upload-status" class="helper" role="status"></p><p id="library-error" class="form-error" role="alert" hidden></p><div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter media"><button class="selected" data-media-filter="all">All media</button><button data-media-filter="photo">Photos</button><button data-media-filter="video">Videos</button></div><span class="helper" id="media-count"></span></div><div id="media-library-grid" class="media-library-grid"></div>`;
-    const draw = () => { const list = context.assets.filter(a => filter === 'all' || a.kind === filter); $('#media-count', root).textContent = `${list.length} saved ${list.length === 1 ? 'file' : 'files'}`; $('#media-library-grid', root).innerHTML = list.map(a => `<article class="library-card">${mediaTile(a)}<div><p><strong>${a.kind === 'video' ? 'Video' : 'Photo'}</strong><span class="status-dot ${a.validationStatus === 'ready' ? 'ready' : ''}"></span>${a.validationStatus === 'pending' ? 'Processing' : a.validationStatus === 'rejected' ? 'Needs replacement' : 'Ready'}</p><small>${(a.byteSize / 1024 / 1024).toFixed(1)} MB${a.width && a.height ? ' · ' + a.width + ' × ' + a.height : ''}</small><button class="quiet-link" data-create-media="${escape(a.id)}">Use in a product ${icon('chevron')}</button></div></article>`).join('') || emptyState('Your originals will live here.', 'Upload photos or videos from your phone. You can use a file in more than one product.'); enableImageFallback($('#media-library-grid', root)); };
+    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR MEDIA LIBRARY</p><h1>Keep the originals close.</h1><p class="page-description">Photos and videos, ready for the next piece or a fresh look.</p></div><label class="button primary upload-button">${icon('plus')} Upload media<input type="file" id="library-files" multiple accept="image/jpeg,image/png,image/webp,video/mp4"></label></div><div class="panel media-upload-note"><span>${icon('image')}</span><p>Your original photos stay intact. Videos become playable after they finish processing. If processing stops, upload the same original video to retry, or choose a different original file.</p><small>Photos up to 8 MB · MP4 videos up to 25 MB</small></div><p id="library-upload-status" class="helper" role="status"></p><p id="library-error" class="form-error" role="alert" hidden></p><div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter media"><button class="selected" data-media-filter="all">All media</button><button data-media-filter="photo">Photos</button><button data-media-filter="video">Videos</button></div><span class="helper" id="media-count"></span></div><div id="media-library-grid" class="media-library-grid"></div>`;
+    const draw = () => { const list = context.assets.filter(a => filter === 'all' || a.kind === filter); $('#media-count', root).textContent = `${list.length} saved ${list.length === 1 ? 'file' : 'files'}`; $('#media-library-grid', root).innerHTML = list.map(a => `<article class="library-card">${mediaTile(a)}<div><p><strong>${a.kind === 'video' ? 'Video' : 'Photo'}</strong><span class="status-dot ${a.validationStatus === 'ready' ? 'ready' : ''}"></span>${a.validationStatus === 'pending' ? 'Processing' : a.validationStatus === 'rejected' ? (a.kind === 'video' ? 'Processing stopped' : 'Needs replacement') : 'Ready'}</p><small>${(a.byteSize / 1024 / 1024).toFixed(1)} MB${a.width && a.height ? ' · ' + a.width + ' × ' + a.height : ''}</small><button class="quiet-link" data-create-media="${escape(a.id)}">Use in a product ${icon('chevron')}</button></div></article>`).join('') || emptyState('Your originals will live here.', 'Upload photos or videos from your phone. You can use a file in more than one product.'); enableImageFallback($('#media-library-grid', root)); };
     draw();
     root.addEventListener('click', event => { const tab = event.target.closest('[data-media-filter]'); if (tab) {
         filter = tab.dataset.mediaFilter;
@@ -21,8 +21,11 @@ export async function renderMedia(root, context) {
         try {
             $('#library-upload-status', root).textContent = `Uploading ${i + 1} of ${files.length}: ${files[i].name}`;
             const asset = await uploadAsset(context.shop, files[i]);
-            if (!context.assets.some(a => a.id === asset.id))
+            const savedIndex = context.assets.findIndex(a => a.id === asset.id);
+            if (savedIndex < 0)
                 context.assets.unshift(asset);
+            else
+                context.assets[savedIndex] = asset;
             completed++;
             draw();
         }
@@ -45,12 +48,13 @@ export async function renderMedia(root, context) {
 }
 export async function renderImports(root, context) {
     let jobs = [], worker = {}, sources = [], summary = { captured: 0, photos: 0, videos: 0, usable: 0 }, timer, stopped = false, loading = false;
+    const pendingJobs = new Set();
     root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div><div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>Bring in a collection.</h2><form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form></section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>Turn a saved post into a piece.</h2><p id="source-summary" class="muted"></p></div></div><div id="source-cards" class="source-cards"></div></section>`;
     const jobState = job => ({ queued: 'Waiting to start', leased: 'Collecting content', collecting: 'Collecting content', processing: 'Checking media', blocked: 'Needs attention', complete: 'Ready for review', completed: 'Ready for review', partial: 'Partly ready', failed: 'Processing paused', cancelled: 'Stopped' }[job.status] || job.stage?.replaceAll('_', ' ') || job.status);
     const draw = () => {
         const online = worker.online === true;
         $('#import-worker-status', root).textContent = online ? 'The importer is ready.' : 'The importer is currently offline. Your request can wait safely in the queue.';
-        $('#import-jobs', root).innerHTML = jobs.map(job => `<article class="import-job"><div><strong>${escape(jobState(job))}</strong><small>${escape(job.stage?.replaceAll('_', ' ') || 'Instagram import')}</small></div><p>${Number(job.progress?.saved || 0)} posts saved · ${Number(job.progress?.usable || 0)} usable sources${job.progress?.drafts !== undefined ? ' · ' + Number(job.progress.drafts) + ' drafts' : ''}</p>${job.error?.message ? `<p class="soft-note">${escape(job.error.message)}</p>` : ''}${['queued', 'leased', 'collecting', 'processing', 'blocked'].includes(job.status) ? `<button class="quiet-link" data-cancel-job="${escape(job.id)}">Stop import</button>` : ''}</article>`).join('') || '<div class="quiet-empty"><span>' + icon('imports') + '</span><p>Your import progress will appear here.</p><small>Saved media stays available if a later step pauses.</small></div>';
+        $('#import-jobs', root).innerHTML = jobs.map(job => `<article class="import-job"><div><strong>${escape(jobState(job))}</strong><small>${escape(job.stage?.replaceAll('_', ' ') || 'Instagram import')}</small></div><p>${Number(job.progress?.saved || 0)} posts saved · ${Number(job.progress?.usable || 0)} usable sources${job.progress?.drafts !== undefined ? ' · ' + Number(job.progress.drafts) + ' drafts' : ''}</p>${job.error?.message ? `<p class="soft-note">${escape(job.error.message)}</p>` : ''}${['blocked', 'partial', 'failed'].includes(job.status) ? `<button class="button secondary small" data-resume-job="${escape(job.id)}" ${pendingJobs.has(job.id) ? 'disabled' : ''}>Resume import</button><p class="helper">Continue this request using its saved content. Completed uploads and product edits stay saved.</p>` : ''}${['queued', 'leased', 'collecting', 'processing', 'blocked', 'partial'].includes(job.status) ? `<button class="quiet-link" data-cancel-job="${escape(job.id)}" ${pendingJobs.has(job.id) ? 'disabled' : ''}>Stop import</button>` : ''}</article>`).join('') || '<div class="quiet-empty"><span>' + icon('imports') + '</span><p>Your import progress will appear here.</p><small>Saved media stays available if a later step pauses.</small></div>';
         $('#source-summary', root).textContent = `${summary.captured || 0} posts saved · ${summary.usable || 0} with usable photos · ${summary.videos || 0} videos`;
         $('#source-cards', root).innerHTML = sources.map(source => { const photo = source.photos?.find(a => assetUrl(a)); const linked = source.productIds?.length; return `<article class="source-card">${mediaTile(photo)}<div><p class="eyebrow">${photo ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${photo ? `<button class="button secondary small" data-source-product="${escape(source.id)}">${linked ? 'Open draft' : 'Create product'}</button>` : '<span class="helper">Add a clean original image to use this post.</span>'}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`; }).join('') || emptyState('Your source content will appear here.', 'You can also add photos and videos directly from Media.');
         enableImageFallback($('#source-cards', root));
@@ -60,7 +64,7 @@ export async function renderImports(root, context) {
         const [a, b] = await Promise.all([shopApi(context.shop, 'imports'), shopApi(context.shop, 'sources')]);
         if (stopped)
             return;
-        jobs = a.jobs || [];
+        jobs = (a.jobs || []).filter(job => job.kind === 'instagram_import');
         worker = a.worker || {};
         sources = b.sources || [];
         summary = b.summary || summary;
@@ -90,18 +94,30 @@ export async function renderImports(root, context) {
     finally {
         buttonBusy(button, false);
     } };
-    root.addEventListener('click', async (event) => { const cancel = event.target.closest('[data-cancel-job]'); if (cancel) {
-        buttonBusy(cancel, true, 'Stopping…');
+    root.addEventListener('click', async (event) => { const action = event.target.closest('[data-cancel-job], [data-resume-job]'); if (action) {
+        const resume = action.hasAttribute('data-resume-job'), jobId = resume ? action.dataset.resumeJob : action.dataset.cancelJob;
+        if (pendingJobs.has(jobId))
+            return;
+        pendingJobs.add(jobId);
+        buttonBusy(action, true, resume ? 'Resuming…' : 'Stopping…');
+        setError($('#import-error', root), '');
         try {
-            await shopApi(context.shop, 'imports/' + cancel.dataset.cancelJob + '/cancel', { method: 'POST', data: {} });
+            await shopApi(context.shop, 'imports/' + jobId + (resume ? '/retry' : '/cancel'), { method: 'POST', data: {} });
+            if (resume)
+                toast('Your saved import is queued to continue.');
             await load();
         }
         catch (error) {
-            setError($('#import-error', root), error);
+            if (!stopped)
+                setError($('#import-error', root), error);
         }
         finally {
-            buttonBusy(cancel, false);
+            pendingJobs.delete(jobId);
+            buttonBusy(action, false);
+            if (!stopped)
+                draw();
         }
+        return;
     } const create = event.target.closest('[data-source-product]'); if (create) {
         buttonBusy(create, true, 'Creating draft…');
         try {

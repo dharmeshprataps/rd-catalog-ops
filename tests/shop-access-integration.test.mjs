@@ -27,8 +27,9 @@ async function fixture(t){
   const shop=async(slug,sitesId=slug+'-legacy')=>{const response=await platform('shop',{method:'POST',sitesId,data:{name:slug,slug,whatsappNumber:'919876543210'}});assert.equal(response.status,201,await response.clone().text());return(await response.json()).shop;};
   const invite=async(slug,email)=>{const response=await bridge('seller-invite',{shopSlug:slug,email,requestId:randomUUID()});assert.ok(response.ok,await response.clone().text());return response.json();};
   const insights=(cookie,slug)=>handleInsightsRequest(raw('insights?days=7',{cookie,slug}),env,options);
+  const metrics=(data,cookie)=>handleInsightsRequest(raw('metrics/events',{method:'POST',data,cookie}),env,options);
   const imports=(cookie,slug)=>handleInstagramImportRequest(raw('instagram-imports',{cookie,slug}),env,options);
-  return{db,env,platform,bridge,auth,register,login,shop,invite,insights,imports,objects,setTime(value){now=value;}};
+  return{db,env,platform,bridge,auth,register,login,shop,invite,insights,metrics,imports,objects,setTime(value){now=value;}};
 }
 
 test('a signed-in password account opens the exact invited shop and never falls through to another shop',async t=>{
@@ -77,6 +78,9 @@ test('imports and insights use the selected member shop while private bridge com
   const report=await f.insights(seller.cookie,own.slug);assert.equal(report.status,200,await report.clone().text());assert.equal((await f.insights(seller.cookie,other.slug)).status,404);
   assert.equal((await f.bridge('seller-invite',{shopSlug:other.slug,email:seller.email},false)).status,401);
   const event={shopSlug:own.slug,sessionId:randomUUID(),events:[{id:randomUUID(),kind:'visit'}]};
-  const metrics=await handleInsightsRequest(new Request(origin+'/api/platform/metrics/events',{method:'POST',headers:{origin,'content-type':'application/json',cookie:seller.cookie,'user-agent':'Mozilla/5.0'},body:JSON.stringify(event)}),f.env);
+  // Metrics must use the same clock as sign-in so the member session stays valid.
+  const metrics=await f.metrics(event,seller.cookie);
   assert.equal(metrics.status,202);assert.deepEqual(await metrics.json(),{accepted:0,ignored:1});
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM metric_sessions WHERE shop_id=?').get(own.id).count,0);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS count FROM metric_events WHERE shop_id=?').get(own.id).count,0);
 });
