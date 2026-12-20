@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {readFile,realpath} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
+import {shopShellPath} from '../shared/shop-address.mjs';
 import {handleV2} from '../server/app.mjs';
 import {localRuntime} from './runtime.mjs';
 
@@ -15,7 +16,9 @@ const server=createServer(async(req,res)=>{try{
   const request=new Request(url,{method:req.method,headers:req.headers,...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(chunks,length)}:{})});response=await handleV2(request,runtime);
  }else if(url.pathname.startsWith('/v2/assets/')){
   const name=url.pathname.slice('/v2/assets/'.length);if(!/^[a-zA-Z0-9._/-]+$/.test(name)||name.split('/').includes('..')){res.writeHead(404);res.end();return;}const file=path.join(web,name);if(await realpath(file)!==file)throw Error('Invalid asset path');const bytes=await readFile(file);response=new Response(bytes,{headers:{'content-type':name.endsWith('.mjs')?'text/javascript; charset=utf-8':name.endsWith('.css')?'text/css; charset=utf-8':'application/octet-stream','cache-control':'no-store'}});
- }else if(/^\/v2(?:\/(?:seller(?:\/[a-z0-9-]+)?|s\/[a-z0-9-]+))?\/?$/.test(url.pathname)){response=new Response(await readFile(path.join(web,'index.html')),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});}
+ }else if(url.pathname==='/v2/shared/shop-address.mjs'){
+  response=new Response(await readFile(new URL('../shared/shop-address.mjs',import.meta.url)),{headers:{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store'}});
+ }else if(shopShellPath(url.pathname)){response=new Response(await readFile(path.join(web,'index.html')),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});}
  else response=new Response('Not found',{status:404});
  const headers=Object.fromEntries([...response.headers].filter(([key])=>key!=='set-cookie'));if(response.headers.getSetCookie().length)headers['set-cookie']=response.headers.getSetCookie();res.writeHead(response.status,headers);if(req.method==='HEAD'){res.end();return;}res.end(Buffer.from(await response.arrayBuffer()));
  }catch(error){res.writeHead(error.code==='ENOENT'?404:500,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'local_server_error',message:'The local request could not complete.'}}));console.error(error.stack);}

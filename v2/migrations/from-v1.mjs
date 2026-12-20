@@ -4,11 +4,12 @@ import {DEFAULT_THEME} from '../server/config.mjs';
 import {shopView,requireMembership} from '../server/auth.mjs';
 import {productFromSource} from '../server/source-products.mjs';
 import {linkedSourceProducts,sourceProductLinksExplicit} from '../server/source-links.mjs';
+import {isShopAddress,SHOP_ADDRESS_MIN,SHOP_ADDRESS_MAX} from '../shared/shop-address.mjs';
 
 export async function migrateOwner(env,data){
  strictObject(data,['legacyAccountId','email','shopName','slug','requestId','profileUrl']);
  if(typeof data.legacyAccountId!=='string'||!/^password:[a-f0-9-]{36}$/.test(data.legacyAccountId)||!validId(data.requestId))fail(400,'Choose an exact existing owner account and migration request.','invalid_migration');
- const email=textField(data.email,'email',{min:3,max:254}).toLowerCase(),name=textField(data.shopName,'shop name',{min:1,max:100}),slug=textField(data.slug,'shop address',{min:3,max:60});if(!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug))fail(400,'Choose a valid shop address.','invalid_migration');
+ const email=textField(data.email,'email',{min:3,max:254}).toLowerCase(),name=textField(data.shopName,'shop name',{min:1,max:100}),slug=textField(data.slug,'shop address',{min:SHOP_ADDRESS_MIN,max:SHOP_ADDRESS_MAX});if(!isShopAddress(slug))fail(400,'Choose a valid shop address.','invalid_migration');
  const inputHash=await sha256(JSON.stringify({legacyAccountId:data.legacyAccountId,email,name,slug,profileUrl:data.profileUrl??null}));
  const prior=await first(env,"SELECT * FROM v2_events WHERE id=? AND type='owner_migration'",data.requestId);
  if(prior){const event=JSON.parse(prior.payload_json);if(event.inputHash!==inputHash)fail(409,'This migration request has different input.','migration_conflict');return{migrated:true,shop:shopView(await first(env,'SELECT * FROM v2_shops WHERE id=?',prior.shop_id)),accountId:event.accountId,importJobId:event.importJobId||null};}

@@ -48,3 +48,9 @@ POST `/sources/:sourceId/attach` accepts `{productId,expectedVersion}` for an ow
 POST `/sources/:sourceId/correct` accepts `{fromProductId,toProductId,expectedSourceVersion}`. A null destination removes one association. A product ID moves that association to a product in the same shop in one operation. The owner/editor response contains `{source:{id,version,productIds},reused}`. A conflict requires reloading the current links. The command edits the saved post’s product relationships. Gallery files, covers, product Reel URLs and public revisions are managed separately.
 
 For an unlinked post that has been explicitly corrected, creating another product requires its current `expectedSourceVersion` and produces a separate draft. Adding a new association through `/attach` after a correction also requires the current source version alongside the target product version. Reload the source list before making a new choice. Replaying a capture or preparing a preview cannot restore the seller’s removed association.
+
+## Shop addresses
+
+A shop address is 3–64 lowercase ASCII letters, digits and interior hyphens. Repeated interior hyphens are significant: `studio--rose` and `studio-rose` identify different addresses. Signup, shop creation and migration accept the same range as Settings. The shared rule also applies to seller routes, storefront routes, product sharing and the published sample redirect. Changing the displayed brand retains the saved address. The address itself stays fixed after first publication.
+
+A session requested for a specific address selects that exact assigned shop or returns `shop: null`. A session requested without an address keeps the account's default selection. Neither request changes memberships.

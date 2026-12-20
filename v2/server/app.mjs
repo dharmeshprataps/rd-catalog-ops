@@ -8,6 +8,7 @@ import {handleJobs,handleOperator,requireOperator,insights,recordMetric,listSour
 import {migrateOwner,bootstrapPreview} from '../migrations/from-v1.mjs';
 import {productFromSource,attachSourceToProduct,correctSourceProduct} from './source-products.mjs';
 import {readOnboarding} from './onboarding.mjs';
+import {isShopAddress} from '../shared/shop-address.mjs';
 
 export async function handleV2(request,env={}){
  try{
@@ -20,8 +21,11 @@ export async function handleV2(request,env={}){
   if(path.startsWith('operator/'))return await handleOperator(request,env,path.slice(9));
   if(!['GET','HEAD'].includes(request.method))sameOrigin(request);
   const media=/^media\/([^/]+)$/.exec(path);if(media)return await handleMedia(request,env,media[1],await resolveUser(request,env));
-  const publicRoute=/^storefront\/([a-z0-9-]+)(\/events)?$/.exec(path);
-  if(publicRoute){if(publicRoute[2]&&request.method==='POST')return await recordMetric(request,env,publicRoute[1]);return await handleStorefront(request,env,publicRoute[1]);}
+  const publicRoute=/^storefront\/([^/]+)(\/events)?$/.exec(path);
+  if(path==='storefront'||path.startsWith('storefront/')){
+   if(!publicRoute||!isShopAddress(publicRoute[1]))fail(404,'Shop not found.','not_found');
+   if(publicRoute[2]&&request.method==='POST')return await recordMetric(request,env,publicRoute[1]);return await handleStorefront(request,env,publicRoute[1]);
+  }
   const user=await requireUser(request,env);
   if(path==='shops/onboarding-directory'){
    if(request.method!=='GET')fail(405,'Use GET to read your shops.','method_not_allowed');

@@ -3,6 +3,7 @@ import {fail,json,readJson,sameOrigin,first,all,uuid,nowIso} from './core.mjs';
 import {requireMembership} from './auth.mjs';
 import {themeConfig,themeView,objectKeys,plain,uuidList,positiveVersion} from './theme.mjs';
 import {assetView,uploadAsset} from './media.mjs';
+import {isShopAddress,SHOP_ADDRESS_MAX} from '../shared/shop-address.mjs';
 import {shopView,productView,readProducts,readCollections,draftSnapshot,publishSnapshot} from './storefront.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementData,defaultMeasurements} from './measurements.mjs';
@@ -57,8 +58,8 @@ async function updateProduct(env,user,shop,id,data){
 }
 async function saveShop(env,user,shop,data){
  objectKeys(data,['expectedVersion','name','slug','instagramHandle','whatsappNumber','description','logoAssetId','heroAssetId']);positiveVersion(data.expectedVersion);if(data.expectedVersion!==shop.draft_version)fail(409,'Your shop changed. Refresh before saving.','version_conflict');const value=shopView(shop);
- for(const key of ['name','slug','instagramHandle','whatsappNumber','description'])if(Object.hasOwn(data,key))value[key]=plain(data[key],key,key==='description'?2000:key==='name'?100:key==='slug'?64:40);
- if(!value.name||!SLUG.test(value.slug))fail(400,'Enter a shop name and a valid lowercase shop address.','invalid_shop');if(shop.published_revision_id&&value.slug!==shop.slug)fail(409,'The shop address stays fixed after its first publication.','published_address');
+ for(const key of ['name','slug','instagramHandle','whatsappNumber','description'])if(Object.hasOwn(data,key))value[key]=plain(data[key],key,key==='description'?2000:key==='name'?100:key==='slug'?SHOP_ADDRESS_MAX:40);
+ if(!value.name||!isShopAddress(value.slug))fail(400,'Enter a shop name and a valid lowercase shop address.','invalid_shop');if(shop.published_revision_id&&value.slug!==shop.slug)fail(409,'The shop address stays fixed after its first publication.','published_address');
  value.instagramHandle=value.instagramHandle.replace(/^@/,'');if(value.instagramHandle&&!/^[A-Za-z0-9._]{1,30}$/.test(value.instagramHandle))fail(400,'Enter a valid Instagram handle.','invalid_instagram');value.whatsappNumber=value.whatsappNumber.replace(/[\s()+-]/g,'');if(value.whatsappNumber&&!/^[1-9]\d{7,14}$/.test(value.whatsappNumber))fail(400,'Enter a WhatsApp number including the country code.','invalid_whatsapp');
  for(const key of ['logoAssetId','heroAssetId'])if(Object.hasOwn(data,key)){if(data[key]!==null&&!UUID.test(data[key]||''))fail(400,'Choose a saved branding image.','invalid_branding');value[key]=data[key];}
  const ids=[...new Set([value.logoAssetId,value.heroAssetId].filter(Boolean))],available=ids.length?await all(env,"SELECT id FROM v2_assets WHERE shop_id=? AND kind='photo' AND validation_status='ready' AND id IN(SELECT value FROM json_each(?))",shop.id,JSON.stringify(ids)):[];if(available.length!==ids.length)fail(400,'Choose ready images uploaded to this shop.','foreign_media');

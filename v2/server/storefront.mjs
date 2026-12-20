@@ -4,6 +4,7 @@ import {assetView} from './media.mjs';
 import {themeView,positiveVersion,objectKeys} from './theme.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementsView} from './measurements.mjs';
+import {isShopAddress} from '../shared/shop-address.mjs';
 
 export const shopView=row=>({id:row.id,slug:row.slug,name:row.name,instagramHandle:row.instagram_handle,whatsappNumber:row.whatsapp_number,description:row.description,logoAssetId:row.logo_asset_id,heroAssetId:row.hero_asset_id,draftVersion:row.draft_version,publishedRevisionId:row.published_revision_id,createdAt:row.created_at,updatedAt:row.updated_at});
 const parseArray=value=>{try{const result=JSON.parse(value);return Array.isArray(result)?result:[];}catch{return[];}};
@@ -68,9 +69,14 @@ export async function publishSnapshot(env,user,shop,data,{restore=false}={}){
  if(Number(result[0]?.meta?.changes)!==1)fail(409,'Your shop or its media changed. Refresh before publishing.','version_conflict');
  return{publication:{id,revision,publishedAt:stamp,productCount:snapshot.products.length,...(restoredFrom?{restoredFrom}:{})},shop:shopView(await first(env,'SELECT * FROM v2_shops WHERE id=?',shop.id))};
 }
+// Public content and event eligibility use the same exact current publication.
+export async function publishedStorefrontRow(env,slug){
+ if(!isShopAddress(slug))return null;
+ return first(env,'SELECT s.id AS shop_id,s.slug,p.id AS publication_id,p.snapshot_json,p.content_hash FROM v2_shops s JOIN v2_publications p ON p.id=s.published_revision_id AND p.shop_id=s.id WHERE s.slug=?',slug);
+}
 export async function handleStorefront(request,env,slug){
  if(!['GET','HEAD'].includes(request.method))fail(405,'Use GET to read the catalogue.','method_not_allowed');
- const row=await first(env,'SELECT p.snapshot_json,p.content_hash FROM v2_shops s JOIN v2_publications p ON p.id=s.published_revision_id AND p.shop_id=s.id WHERE s.slug=?',slug);if(!row)fail(404,'This shop has not been published yet.','shop_not_published');
+ const row=await publishedStorefrontRow(env,slug);if(!row)fail(404,'This shop has not been published yet.','shop_not_published');
  let snapshot;try{snapshot=JSON.parse(row.snapshot_json);}catch{fail(503,'This catalogue is temporarily unavailable.','invalid_publication');}
  // Readiness withdrawal is immediate even when an older publication references an asset.
  const ids=snapshotAssetIds(snapshot),ready=new Set((await all(env,"SELECT id FROM v2_assets WHERE validation_status='ready' AND id IN(SELECT value FROM json_each(?))",JSON.stringify(ids))).map(row=>row.id));

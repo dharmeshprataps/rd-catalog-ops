@@ -5,6 +5,7 @@ import {requireMembership,requireShopEditor,SHOP_EDITOR_EXISTS,resolveUser,creat
 import {putAsset,assetView,inspectMedia} from './media.mjs';
 import {DEFAULT_PROFILE_POSTS,MAX_PROFILE_POSTS} from './config.mjs';
 import {sourceProductIds} from './source-links.mjs';
+import {publishedStorefrontRow} from './storefront.mjs';
 
 const IG_START_LIMIT=5,DAY_MS=86400000;
 const LEASE_MS=120000,MAX_UPLOAD=25*1024*1024+65536;
@@ -203,7 +204,8 @@ export async function insights(env,shopId){
 }
 export async function recordMetric(request,env,slug){
  const d=strictObject(await readJson(request,4096),['type','productId']);if(!['page_view','product_view','reel_play','whatsapp_click'].includes(d.type))fail(400,'Unsupported event.','invalid_event');
- const shop=await first(env,'SELECT * FROM v2_shops WHERE slug=? AND published_revision_id IS NOT NULL',slug);if(!shop)fail(404,'Shop not found.','not_found');const pub=await first(env,'SELECT * FROM v2_publications WHERE id=?',shop.published_revision_id),snap=parse(pub.snapshot_json);if(d.type!=='page_view'&&!validId(d.productId))fail(400,'Use a published product for this event.','invalid_event');if(d.productId&&!snap.products?.some(p=>p.id===d.productId))fail(400,'Use a published product.','invalid_event');
+ const published=await publishedStorefrontRow(env,slug);if(!published)fail(404,'Shop not found.','not_found');
+ const shop={id:published.shop_id},pub={id:published.publication_id},snap=parse(published.snapshot_json);if(d.type!=='page_view'&&!validId(d.productId))fail(400,'Use a published product for this event.','invalid_event');if(d.productId&&!snap.products?.some(p=>p.id===d.productId))fail(400,'Use a published product.','invalid_event');
  const user=await resolveUser(request,env);if(user&&await first(env,'SELECT shop_id FROM v2_memberships WHERE shop_id=? AND account_id=?',shop.id,user.id))return json({recorded:false});
  const prior=parseCookie(request,'__Host-rdai_v2_visit'),token=tokenPattern.test(prior||'')?prior:randomToken(),day=nowIso().slice(0,10),sessionHash=await sha256((env.CATALOG_V2_WORKER_SECRET||env.TRYON_BRIDGE_SECRET||'v2')+':'+shop.id+':'+day+':'+token),id=await sha256([shop.id,sessionHash,day,d.type,d.productId||''].join(':'));
  const result=await env.DB.prepare('INSERT INTO v2_metric_events(id,shop_id,product_id,publication_id,type,session_hash,created_at) SELECT ?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM v2_metric_events WHERE shop_id=? AND created_at>=?)<10000 ON CONFLICT(id) DO NOTHING').bind(id,shop.id,d.productId||null,pub.id,d.type,sessionHash,nowIso(),shop.id,day+'T00:00:00.000Z').run();

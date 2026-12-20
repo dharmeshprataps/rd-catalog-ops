@@ -10,6 +10,12 @@ test('product links are canonical item URLs and reject invalid path, identity an
  for(const base of ['javascript:alert(1)','file:///tmp/private','https://user:password@catalog.example'])assert.throws(()=>productUrl('my-shop',one,base),TypeError);
 });
 
+test('product links preserve every supported saved shop address exactly',()=>{
+ const slugs=['a1z','bridal--store','a'+'-'.repeat(62)+'z'];
+ for(const slug of slugs)assert.equal(new URL(productUrl(slug,one,origin)).pathname,'/v2/s/'+slug);
+ for(const slug of ['ab','a'.repeat(65),'-shop','shop-','shop_name','a/another','shop%2dname','shöp','SHOP'])assert.throws(()=>productUrl(slug,one,origin),TypeError);
+});
+
 test('native sharing uses the published payload and user cancellation never copies as a side effect',async()=>{
  const sent=[],copied=[],input={slug:'my-shop',id:one,title:'Public dress'},navigator={share:async payload=>sent.push(payload),clipboard:{writeText:async value=>copied.push(value)}};
  assert.deepEqual(await shareProduct(input,{navigator,origin}),{status:'shared',url:productUrl('my-shop',one,origin)});assert.deepEqual(sent,[{title:'Public dress',url:productUrl('my-shop',one,origin)}]);assert.deepEqual(copied,[]);

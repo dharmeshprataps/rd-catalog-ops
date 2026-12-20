@@ -1,9 +1,10 @@
+import {isShopAddress} from '../shared/shop-address.mjs';
 /** Shared public-product URLs and device sharing; neither path sends network requests. */
 const PRODUCT_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const HISTORY_KEY = 'rdaiProductNavigation';
 
 export function productUrl(slug, id, origin = globalThis.location?.origin) {
-    if (typeof slug !== 'string' || slug.length < 3 || slug.length > 64 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || typeof id !== 'string' || !PRODUCT_ID.test(id))
+    if (!isShopAddress(slug) || typeof id !== 'string' || !PRODUCT_ID.test(id))
         throw new TypeError('Choose a saved shop and product to share.');
     const base = new URL(origin);
     if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password)

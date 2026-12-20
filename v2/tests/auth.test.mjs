@@ -119,5 +119,5 @@ test('explicit assigned shop links still work beyond the session switcher limit'
  assert.equal(direct.shops.length,100);assert.equal(direct.shop.slug,'assigned-100');assert.equal(direct.shop.membershipRole,'viewer');
  assert.ok(direct.shops.some(shop=>shop.id===direct.shop.id));
  const unknown=await(await f.call('session?shopSlug='+foreign.shop.slug,{cookie})).json();
- assert.deepEqual(unknown,base);
+ assert.deepEqual(unknown,{...base,shop:null});
 });

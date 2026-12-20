@@ -2,6 +2,7 @@
 import {fail,json,errorResponse,strictObject,textField,sameOrigin,readJson,first,all,changed,uuid,sha256,hex,epoch,nowIso,parseCookie,validId} from './core.mjs';
 
 import {DEFAULT_THEME} from './config.mjs';
+import {isShopAddress,SHOP_ADDRESS_MIN,SHOP_ADDRESS_MAX} from '../shared/shop-address.mjs';
 export {DEFAULT_THEME} from './config.mjs';
 
 const SESSION='__Host-rdai_v2_session',INVITATION='__Host-rdai_v2_invitation';
@@ -23,13 +24,13 @@ function passwordInput(value){
   return value;
 }
 export function shopSlug(value){
-  if(typeof value!=='string'||!/^[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/.test(value))fail(400,'Use a shop address of 3–60 lowercase letters, numbers or hyphens.','invalid_slug');
+  if(!isShopAddress(value))fail(400,`Use a shop address of ${SHOP_ADDRESS_MIN}–${SHOP_ADDRESS_MAX} lowercase letters, numbers or hyphens. Start and end with a letter or number.`,'invalid_slug');
   return value;
 }
 export function shopView(row){return{id:row.id,slug:row.slug,name:row.name,instagramHandle:row.instagram_handle,whatsappNumber:row.whatsapp_number,description:row.description,logoAssetId:row.logo_asset_id,heroAssetId:row.hero_asset_id,draftVersion:row.draft_version,publishedRevisionId:row.published_revision_id,createdAt:row.created_at,updatedAt:row.updated_at};}
 const assignedShopView=row=>({...shopView(row),membershipRole:row.membership_role});
 export async function listShops(env,accountId){return(await all(env,'SELECT s.*,m.role AS membership_role FROM v2_shops s JOIN v2_memberships m ON m.shop_id=s.id WHERE m.account_id=? ORDER BY m.created_at,s.slug,s.id LIMIT 100',accountId)).map(assignedShopView);}
-async function view(env,user,selectedShopId,selectedSlug){
+async function view(env,user,selectedShopId,selectedSlug,{explicitSelection=false}={}){
  const shops=await listShops(env,user.id);
  let selected=shops.find(shop=>selectedShopId?shop.id===selectedShopId:shop.slug===selectedSlug);
  if(!selected&&(selectedShopId||selectedSlug)){
@@ -43,7 +44,7 @@ async function view(env,user,selectedShopId,selectedSlug){
    shops.push(selected);
   }
  }
- return {user,shops,shop:selected||shops[0]||null};
+ return {user,shops,shop:selected||(!explicitSelection?shops[0]:null)||null};
 }
 
 export async function onboardingDirectory(env,accountId,params){
@@ -166,8 +167,8 @@ export async function handleAuthRequest(request,env={},options={}){
   configured(env);const path=new URL(request.url).pathname.replace(/^\/api\/v2\//,'').replace(/\/$/,'');
   if(['session','auth/session'].includes(path)&&request.method==='GET'){
    const user=await resolveUser(request,env,options);
-   const slug=new URL(request.url).searchParams.get('shopSlug');
-   const selection=user?await view(env,user,null,slug&&slug.length<=60?slug:null):{user:null,shops:[],shop:null};
+   const parameters=new URL(request.url).searchParams,slug=parameters.get('shopSlug');
+   const selection=user?await view(env,user,null,isShopAddress(slug)?slug:null,{explicitSelection:parameters.has('shopSlug')}):{user:null,shops:[],shop:null};
    return json({...selection,pendingInvitation:await hasPending(request,env,user,epoch(options))});
   }
   if(request.method!=='POST')fail(405,'Use POST for account changes.','method_not_allowed');sameOrigin(request);const data=await readJson(request,4096),now=epoch(options);

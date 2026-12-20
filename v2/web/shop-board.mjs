@@ -1,3 +1,4 @@
+import {isShopAddress} from '../shared/shop-address.mjs';
 import {api, shopApi} from './api.mjs';
 import {$, escape, icon} from './dom.mjs';
 
@@ -8,7 +9,7 @@ const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 const quantity = (value, label) => `${count(value)} ${label}${value === 1 ? '' : 's'}`;
 
 export function shopActionUrl(shop, action = {}) {
-    if (!UUID.test(shop.id || '') || !/^[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/.test(shop.slug || ''))
+    if (!UUID.test(shop.id || '') || !isShopAddress(shop.slug))
         throw Error('This assigned shop could not be verified. Refresh your shops.');
     const query = new URLSearchParams({view: VIEWS.includes(action.view) ? action.view : 'collection', shopId: shop.id});
     if (UUID.test(action.productId || ''))
