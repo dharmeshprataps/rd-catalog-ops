@@ -8,6 +8,7 @@ import {shopView,productView,readProducts,readCollections,draftSnapshot,publishS
 import {assessPublicationReadiness} from './readiness.mjs';
 import {measurementData,defaultMeasurements} from './measurements.mjs';
 import {photoDescription,photoDescriptionView} from './photo-descriptions.mjs';
+import {readAssetsWithUsage} from './asset-usage.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
@@ -98,7 +99,14 @@ export async function handleCatalog(request,env,user,shopId,tail=''){
  if(!['GET','HEAD'].includes(method))sameOrigin(request);
  if(!path&&method==='GET')return json({shop:memberShopView(shop),theme:themeView(await first(env,'SELECT * FROM v2_themes WHERE shop_id=?',shop.id))});
  if(!path&&method==='PATCH')return json(await saveShop(env,user,shop,await readJson(request)));
- if(path==='assets'&&method==='GET')return json({assets:(await all(env,"SELECT * FROM v2_assets WHERE shop_id=? AND validation_status IN ('ready','pending','rejected') ORDER BY created_at DESC,id LIMIT 1000",shop.id)).map(assetView)});
+ if(path==='assets'&&method==='GET'){
+  const options=new URL(request.url).searchParams.getAll('includeUsage');
+  if(options.length){
+   if(options.length!==1||options[0]!=='1')fail(400,'Use includeUsage=1 once to inspect saved product usage.','invalid_usage_options');
+   return json({assets:await readAssetsWithUsage(env,shop.id,user.id)});
+  }
+  return json({assets:(await all(env,"SELECT * FROM v2_assets WHERE shop_id=? AND validation_status IN ('ready','pending','rejected') ORDER BY created_at DESC,id LIMIT 1000",shop.id)).map(assetView)});
+ }
  if(path==='assets'&&method==='POST')return uploadAsset(request,env,shop.id,user.id);
  if(path==='products'&&method==='GET')return json({products:await readProducts(env,shop.id),draftVersion:shop.draft_version});
  if(path==='products'&&method==='POST')return json(await createProduct(env,user,shop.id,await readJson(request)),201);

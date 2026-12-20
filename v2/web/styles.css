@@ -115,3 +115,24 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
   .media-library-controls.has-selection .tabs { flex-wrap: wrap; }
   .media-library-controls.has-selection .tabs button { padding: 8px 10px; }
 }
+/* Current gallery usage is independent from file type and the local selection. */
+.media-usage-toolbar { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.media-usage-toolbar select { flex: 1 1 auto; width: auto; min-width: 0; font-size: 14px; }
+.media-usage-toolbar button { flex: 0 0 auto; min-height: 44px; white-space: normal; }
+#media-usage-summary { margin: 5px 0 0; }
+#media-usage-error { margin: 8px 0 0; }
+.media-usage-note { margin: 0 0 15px; }
+.media-product-usage { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.media-product-usage > .helper { margin: 0; }
+.media-product-usage ul { list-style: none; padding: 0; margin: 0; }
+.media-product-usage .media-usage-product { display: block; width: 100%; min-height: 44px; padding: 8px 0; text-align: left; overflow-wrap: anywhere; }
+.media-usage-product > span { display: block; font-size: 12px; line-height: 1.5; }
+.media-usage-product > small { display: block; font-size: 10px; color: var(--muted); line-height: 1.5; }
+.media-usage-products > summary { padding: 10px 0; min-height: 44px; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .media-usage-toolbar { gap: 8px; margin-top: 8px; }
+  .media-usage-toolbar select { font-size: 16px; min-height: 44px; padding: 8px; }
+  .media-usage-toolbar button { font-size: 10px; max-width: 78px; }
+  #media-usage-summary { font-size: 10px; line-height: 1.5; }
+  .media-usage-note { font-size: 11px; }
+}

@@ -21,6 +21,8 @@ Authentication: POST `/api/v2/auth/signup`, `/login`, `/logout`; GET `/api/v2/se
 
 A photo entry in a product gallery accepts optional `altText` (trimmed, at most 250 characters). On a retained product–asset association, omitting the field preserves the existing description and an explicit empty string clears it. Other products using the same original have independent descriptions. Draft and published reads use their own revisions, including on rollback. Historical photos without text keep a positional fallback in the storefront.
 
+Authenticated `GET /api/v2/shops/:shopId/assets?includeUsage=1` includes `productUsage` on each saved original. Each entry contains the ID, title and status of a draft or active dress using the original in its gallery. An empty list indicates no current product. A missing field indicates unknown usage. Public media and storefront responses do not expose private usage.
+
 In a batch upload, each file gets a separate server acknowledgement. A lost response can be retried with the same bytes in the same shop. The browser retains outstanding file handles only in the current view. The private asset list excludes unfinished storage reservations and includes saved videos awaiting validation. New gallery attachments require an explicit product save.
 
 A signed-in member's shop details include `shop.membershipRole`. A viewer can read saved shop data. Seller media uploads and Instagram import creation, cancellation and retry require an owner or editor of that specific shop. A viewer receives HTTP 403 (`shop_edit_forbidden`), and a removed membership receives HTTP 404. The operator's leased media and import processing uses its existing authorization.

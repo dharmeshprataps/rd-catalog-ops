@@ -8,16 +8,36 @@ import { openSourceCorrection } from './source-correction.mjs';
 import { createUploadBatch } from './upload-batch.mjs';
 import { createMediaSelection, mediaSelectionIssue, selectableMedia } from './media-selection.mjs';
 export async function renderMedia(root, context) {
-    const selectedShopId = context.shop.id, data = await shopApi(context.shop, 'assets');
+    const selectedShopId = context.shop.id, assetsPath = 'assets?includeUsage=1', data = await shopApi(context.shop, assetsPath);
     if (!root.isConnected || context.shop?.id !== selectedShopId) return;
     const editable = canEditShop(context), selection = createMediaSelection();
     context.assets = data.assets || [];
-    let filter = 'all', timer, stopped = false, assetRevision = 0, batch = null, opening = false, handoffSequence = 0;
-    let selectionError = '', selectionMessage = '';
-    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR MEDIA LIBRARY</p><h1>Keep the originals close.</h1><p class="page-description">Photos and videos, ready for the next piece or a fresh look.</p></div>${editable ? `<label class="button primary upload-button">${icon('plus')} Upload media<input type="file" id="library-files" multiple accept="image/jpeg,image/png,image/webp,video/mp4"></label>` : ''}</div>${editable ? '' : readOnlyNotice}<div class="panel media-upload-note"><span>${icon('image')}</span><p>Your original photos stay intact. Videos become playable after they finish processing. ${editable ? 'If processing stops, upload the same original video to retry, or choose a different original file.' : 'An owner or editor can upload files and resume stopped processing.'}</p><small>Photos up to 8 MB · MP4 videos up to 25 MB</small></div><section id="library-upload-batch" aria-label="Upload outcomes"></section><p id="library-error" class="form-error" role="alert" hidden></p><div class="media-library-controls${editable ? ' has-selection' : ''}">${editable ? `<section id="media-selection-bar" class="media-selection-bar" aria-label="Create one product from saved media"><div class="media-selection-copy"><strong id="media-selection-summary" role="status">No files selected</strong><p class="helper">Select files in the order you want them to appear. Up to 24 photos and 12 videos. You can choose the cover and change the order in the editor.</p><p id="media-selection-message" class="helper" role="status"></p><p id="media-selection-error" class="form-error" role="alert" hidden></p></div><div class="media-selection-actions"><button type="button" class="button primary" id="media-create-selected" disabled>Use selected in a new product</button><button type="button" class="button secondary" id="media-cancel-selection" disabled>Cancel selection</button></div></section>` : ''}<div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter media"><button class="selected" data-media-filter="all">All media</button><button data-media-filter="photo">Photos</button><button data-media-filter="video">Videos</button></div><span class="helper" id="media-count"></span></div></div><div id="media-library-grid" class="media-library-grid"></div>`;
+    let filter = 'all', usageFilter = 'all', timer, stopped = false, assetRevision = 0, batch = null, opening = false, handoffSequence = 0, inspecting = false, inspectSequence = 0, refreshingUsage = false, needsUsageRefresh = false, assetsRequest = null, queuedAssetsRefresh = null;
+    let selectionError = '', selectionMessage = '', stickyUsageReason = false;
+    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR MEDIA LIBRARY</p><h1>Keep the originals close.</h1><p class="page-description">Photos and videos, ready for the next piece or a fresh look.</p></div>${editable ? `<label class="button primary upload-button">${icon('plus')} Upload media<input type="file" id="library-files" multiple accept="image/jpeg,image/png,image/webp,video/mp4"></label>` : ''}</div>${editable ? '' : readOnlyNotice}<div class="panel media-upload-note"><span>${icon('image')}</span><p>Your original photos stay intact. Videos become playable after they finish processing. ${editable ? 'If processing stops, upload the same original video to retry, or choose a different original file.' : 'An owner or editor can upload files and resume stopped processing.'}</p><small>Photos up to 8 MB · MP4 videos up to 25 MB</small></div><section id="library-upload-batch" aria-label="Upload outcomes"></section><p id="library-error" class="form-error" role="alert" hidden></p><div class="media-library-controls${editable ? ' has-selection' : ''}">${editable ? `<section id="media-selection-bar" class="media-selection-bar" aria-label="Create one product from saved media"><div class="media-selection-copy"><strong id="media-selection-summary" role="status">No files selected</strong><p class="helper">Select files in the order you want them to appear. Up to 24 photos and 12 videos. You can choose the cover and change the order in the editor.</p><p id="media-selection-message" class="helper" role="status"></p><p id="media-selection-error" class="form-error" role="alert" hidden></p></div><div class="media-selection-actions"><button type="button" class="button primary" id="media-create-selected" disabled>Use selected in a new product</button><button type="button" class="button secondary" id="media-cancel-selection" disabled>Cancel selection</button></div></section>` : ''}<div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter media"><button class="selected" data-media-filter="all">All media</button><button data-media-filter="photo">Photos</button><button data-media-filter="video">Videos</button></div><span class="helper" id="media-count"></span></div><div class="media-usage-toolbar"><label for="media-usage-filter" class="visually-hidden">Filter by current product usage</label><select id="media-usage-filter"><option value="all">All product usage</option><option value="used">In current products</option><option value="unused">No current product</option><option value="unknown">Usage unknown</option></select><button type="button" class="quiet-link" id="refresh-media-usage">Refresh usage</button></div><p id="media-usage-summary" class="helper" role="status"></p><p id="media-usage-error" class="form-error" role="alert" hidden></p></div><p class="helper media-usage-note">Usage covers current product galleries, excluding branding, archived products and older publications.</p><div id="media-library-grid" class="media-library-grid"></div>`;
     const grid = $('#media-library-grid', root), fileInput = $('#library-files', root);
     const isMounted = () => !stopped && root.isConnected && context.shop?.id === selectedShopId && grid.isConnected && root.contains(grid);
     const writable = () => isMounted() && editable && canEditShop(context);
+    const usageOf = asset => {
+        if (!Array.isArray(asset?.productUsage)) return null;
+        if (asset.productUsage.some(product => !product || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(product.id || '') || typeof product.title !== 'string' || !['draft','active','archived'].includes(product.status))) return null;
+        return [...new Map(asset.productUsage.filter(product => product.status !== 'archived').map(product => [product.id,product])).values()];
+    };
+    const usageState = asset => { const usage = usageOf(asset); return usage === null ? 'unknown' : usage.length ? 'used' : 'unused'; };
+    const productUsageButton = (assetId,product) => `<li><button type="button" class="media-usage-product" data-media-product="${escape(product.id)}" data-media-asset="${escape(assetId)}"><span>${escape(product.title)}</span><small>${product.status === 'active' ? 'Ready for website' : 'Draft'}</small></button></li>`;
+    const usageMarkup = asset => {
+        const usage = usageOf(asset), state = usageState(asset);
+        return `<div class="media-product-usage" data-media-usage="${escape(asset.id)}" data-usage-state="${state}">${state === 'unknown' ? '<p class="helper">Usage unknown</p>' : state === 'unused' ? '<p class="helper">No current product</p>' : usage.length === 1 ? `<p class="helper">In a current product</p><ul>${productUsageButton(asset.id,usage[0])}</ul>` : `<details class="media-usage-products"><summary>View ${usage.length} current products</summary><ul data-usage-links></ul></details>`}</div>`;
+    };
+    const populateUsage = details => {
+        const list = $('[data-usage-links]',details);
+        if (!list) return;
+        if (!details.open) { list.replaceChildren(); delete list.dataset.loaded; return; }
+        if (list.dataset.loaded) return;
+        const id = details.closest('[data-media-usage]')?.dataset.mediaUsage, asset = context.assets.find(item=>item.id===id), usage = usageOf(asset);
+        list.innerHTML = (usage || []).map(product=>productUsageButton(id,product)).join('');
+        list.dataset.loaded = 'true';
+    };
     const syncSelection = () => {
         if (!isMounted()) return;
         const canEdit = writable(), selected = selection.resolve(context.assets), selectedIds = selection.ids;
@@ -26,7 +46,7 @@ export async function renderMedia(root, context) {
         for (const input of $$('[data-select-media]', grid)) {
             const id = input.dataset.selectMedia, order = selectedIds.indexOf(id) + 1, card = input.closest('[data-library-asset]');
             input.checked = Boolean(order);
-            input.disabled = !canEdit || !selectableMedia(lookup.get(id)) || opening;
+            input.disabled = !canEdit || !selectableMedia(lookup.get(id)) || opening || inspecting;
             input.setAttribute('aria-label', `Select ${input.dataset.mediaLabel} for a new product${order ? ', selected ' + order : ''}`);
             card.classList.toggle('is-selected', Boolean(order));
             let badge = card.querySelector('[data-media-selection-order]');
@@ -39,7 +59,10 @@ export async function renderMedia(root, context) {
                 badge.textContent = String(order);
             } else badge?.remove();
         }
-        for (const button of $$('[data-create-media]', grid)) button.disabled = !canEdit || !selectableMedia(lookup.get(button.dataset.createMedia)) || opening || Boolean(batch?.busy);
+        for (const button of $$('[data-create-media]', grid)) button.disabled = !canEdit || !selectableMedia(lookup.get(button.dataset.createMedia)) || opening || inspecting || Boolean(batch?.busy);
+        for (const button of $$('[data-media-product]', grid)) button.disabled = opening || inspecting || refreshingUsage || Boolean(batch?.busy);
+        $('#refresh-media-usage', root).disabled = refreshingUsage || opening || inspecting || Boolean(batch?.busy);
+        $('#refresh-media-usage', root).textContent = refreshingUsage ? 'Checking…' : 'Refresh usage';
         const bar = $('#media-selection-bar', root);
         if (bar) {
             bar.hidden = !canEdit;
@@ -47,35 +70,118 @@ export async function renderMedia(root, context) {
             $('#media-selection-summary', root).textContent = selectedIds.length ? `${selectedIds.length} selected · ${photos} ${photos === 1 ? 'photo' : 'photos'} · ${videos} ${videos === 1 ? 'video' : 'videos'}` : 'No files selected';
             $('#media-selection-message', root).textContent = opening ? 'Checking your selected originals…' : selectionMessage;
             setError($('#media-selection-error', root), selectionError);
-            $('#media-create-selected', root).disabled = !canEdit || opening || Boolean(batch?.busy) || Boolean(selected.issue);
+            $('#media-create-selected', root).disabled = !canEdit || opening || inspecting || Boolean(batch?.busy) || Boolean(selected.issue);
             $('#media-cancel-selection', root).disabled = !selectedIds.length && !opening;
         }
-        if (fileInput) fileInput.disabled = !canEdit || opening || Boolean(batch?.busy);
+        if (fileInput) fileInput.disabled = !canEdit || opening || inspecting || Boolean(batch?.busy);
     };
     const draw = () => {
         if (!isMounted()) return;
         const canEdit = writable(), selectedIds = selection.ids;
-        const list = context.assets.map((asset, index) => ({asset, index})).filter(({asset}) => filter === 'all' || asset.kind === filter);
+        const kindList = context.assets.map((asset, index) => ({asset, index})).filter(({asset}) => filter === 'all' || asset.kind === filter);
+        const counts = {used:0,unused:0,unknown:0}; for (const {asset} of kindList) counts[usageState(asset)]++;
+        const list = kindList.filter(({asset}) => usageFilter === 'all' || usageState(asset) === usageFilter);
+        $('#media-usage-summary', root).textContent = counts.unknown === kindList.length && counts.unknown ? `${counts.unknown} files with usage unknown. Refresh to check.` : `${counts.unknown ? 'Known: ' : ''}${counts.used} in current products · ${counts.unused} no current product${counts.unknown ? ` · ${counts.unknown} usage unknown` : ''}`;
         const focusedId = document.activeElement?.matches('[data-select-media]') ? document.activeElement.dataset.selectMedia : null;
+        const expandedUsage = new Set($$('.media-usage-products[open]', grid).map(details => details.closest('[data-library-asset]')?.dataset.libraryAsset));
         $('#media-count', root).textContent = `${list.length} saved ${list.length === 1 ? 'file' : 'files'}`;
         grid.innerHTML = list.map(({asset: a, index}) => {
             const order = selectedIds.indexOf(a.id) + 1, eligible = selectableMedia(a), label = `${a.kind === 'video' ? 'video' : 'photo'} ${index + 1}`;
-            return `<article class="library-card${order ? ' is-selected' : ''}" data-library-asset="${escape(a.id)}">${canEdit ? `<label class="media-selection-control"><input type="checkbox" data-select-media="${escape(a.id)}" data-media-label="${label}" aria-label="Select ${label} for a new product${order ? ', selected ' + order : ''}" ${order ? 'checked' : ''} ${!eligible || opening ? 'disabled' : ''}><span>Select ${label}</span>${order ? `<span class="media-selection-order" data-media-selection-order="${escape(a.id)}" aria-hidden="true">${order}</span>` : ''}</label>` : ''}${!canEdit && a.kind === 'video' && assetUrl(a) ? `<video controls playsinline preload="metadata" src="${escape(assetUrl(a))}" aria-label="Saved library video"></video>` : mediaTile(a)}<div><p><strong>${a.kind === 'video' ? 'Video' : 'Photo'}</strong><span class="status-dot ${a.validationStatus === 'ready' ? 'ready' : ''}"></span>${a.validationStatus === 'pending' ? 'Processing' : a.validationStatus === 'rejected' ? (a.kind === 'video' ? 'Processing stopped' : 'Needs replacement') : 'Ready'}</p><small>${(a.byteSize / 1024 / 1024).toFixed(1)} MB${a.width && a.height ? ' · ' + a.width + ' × ' + a.height : ''}</small>${canEdit ? `<button type="button" class="quiet-link" data-create-media="${escape(a.id)}" ${!eligible || opening || batch?.busy ? 'disabled' : ''}>Use in a product ${icon('chevron')}</button>${!eligible ? '<p class="helper">Choose a usable original before adding it to a product.</p>' : ''}` : ''}</div></article>`;
-        }).join('') || emptyState('Your originals will live here.', 'Upload photos or videos from your phone. You can use a file in more than one product.');
+            return `<article class="library-card${order ? ' is-selected' : ''}" data-library-asset="${escape(a.id)}">${canEdit ? `<label class="media-selection-control"><input type="checkbox" data-select-media="${escape(a.id)}" data-media-label="${label}" aria-label="Select ${label} for a new product${order ? ', selected ' + order : ''}" ${order ? 'checked' : ''} ${!eligible || opening ? 'disabled' : ''}><span>Select ${label}</span>${order ? `<span class="media-selection-order" data-media-selection-order="${escape(a.id)}" aria-hidden="true">${order}</span>` : ''}</label>` : ''}${!canEdit && a.kind === 'video' && assetUrl(a) ? `<video controls playsinline preload="metadata" src="${escape(assetUrl(a))}" aria-label="Saved library video"></video>` : mediaTile(a)}<div><p><strong>${a.kind === 'video' ? 'Video' : 'Photo'}</strong><span class="status-dot ${a.validationStatus === 'ready' ? 'ready' : ''}"></span>${a.validationStatus === 'pending' ? 'Processing' : a.validationStatus === 'rejected' ? (a.kind === 'video' ? 'Processing stopped' : 'Needs replacement') : 'Ready'}</p><small>${(a.byteSize / 1024 / 1024).toFixed(1)} MB${a.width && a.height ? ' · ' + a.width + ' × ' + a.height : ''}</small>${canEdit ? `<button type="button" class="quiet-link" data-create-media="${escape(a.id)}" ${!eligible || opening || batch?.busy ? 'disabled' : ''}>Use in a product ${icon('chevron')}</button>${!eligible ? '<p class="helper">Choose a usable original before adding it to a product.</p>' : ''}` : ''}${usageMarkup(a)}</div></article>`;
+        }).join('') || (context.assets.length ? emptyState('No files match these filters.', 'Choose another media type or product-usage filter.') : emptyState('Your originals will live here.', 'Upload photos or videos from your phone. You can use a file in more than one product.'));
         enableImageFallback(grid);
+        for (const details of $$('.media-usage-products', grid)) if (expandedUsage.has(details.closest('[data-library-asset]')?.dataset.libraryAsset)) { details.open = true; populateUsage(details); }
         if (focusedId) grid.querySelector(`[data-select-media="${focusedId}"]`)?.focus();
         syncSelection();
     };
+    const refreshAssets = ({afterCurrent = false} = {}) => {
+        if (!isMounted()) return Promise.resolve(false);
+        if (batch?.busy || opening || inspecting) { needsUsageRefresh = true; return Promise.resolve(false); }
+        if (assetsRequest) {
+            if (!afterCurrent) return assetsRequest;
+            if (!queuedAssetsRefresh) queuedAssetsRefresh = assetsRequest.then(() => { queuedAssetsRefresh = null; return refreshAssets(); });
+            return queuedAssetsRefresh;
+        }
+        const revision = assetRevision;
+        refreshingUsage = true; syncSelection();
+        assetsRequest = (async () => {
+            try {
+                const fresh = await shopApi({id:selectedShopId}, assetsPath);
+                if (!isMounted() || revision !== assetRevision || batch?.busy || opening || inspecting) return false;
+                context.assets = fresh.assets || []; assetRevision++;
+                const removed = selection.reconcile(context.assets);
+                if (removed) selectionError = `${removed} selected ${removed === 1 ? 'file is' : 'files are'} no longer available. Review the remaining selection before continuing.`;
+                if (!stickyUsageReason) setError($('#media-usage-error',root),''); draw();
+                return true;
+            } catch (error) {
+                if (isMounted() && revision === assetRevision) {
+                    if (!stickyUsageReason) setError($('#media-usage-error',root),'Usage could not be refreshed. Unknown files remain unclassified. Try Refresh usage.');
+                    if ([403,404].includes(error.status)) await context.refreshShop().catch(()=>{});
+                }
+                return false;
+            } finally { refreshingUsage = false; if (isMounted()) syncSelection(); }
+        })().finally(() => { assetsRequest = null; });
+        return assetsRequest;
+    };
+    const inspectUsage = async (assetId,productId) => {
+        if (!isMounted() || opening || inspecting || batch?.busy || refreshingUsage) return;
+        const token = ++inspectSequence, role = context.shop.membershipRole;
+        const origin = () => isMounted() && token === inspectSequence && context.shop?.membershipRole === role;
+        const verifyShop = async () => {
+            if (!await context.refreshShop()) return false;
+            if (!origin()) {
+                if (isMounted() && token === inspectSequence && context.shop?.membershipRole !== role) await context.refresh();
+                return false;
+            }
+            return true;
+        };
+        let refreshAfter = false;
+        inspecting = true; stickyUsageReason = false; setError($('#media-usage-error',root),''); syncSelection();
+        try {
+            if (!await verifyShop()) return;
+            const fresh = await shopApi({id:selectedShopId},assetsPath);
+            if (!origin()) return;
+            context.assets = fresh.assets || []; assetRevision++;
+            selection.reconcile(context.assets); draw();
+            const asset = context.assets.find(item=>item.id===assetId), usage = usageOf(asset);
+            if (!asset || usage === null || !usage.some(product=>product.id===productId)) {
+                refreshAfter = true;
+                throw Error('This file’s current product association could not be verified. Refresh usage and try again.');
+            }
+            const result = await shopApi({id:selectedShopId},'products/'+encodeURIComponent(productId));
+            if (!origin()) return;
+            if (result.product?.id !== productId || !['draft','active'].includes(result.product.status) || !result.product.media?.some(item=>item.id===assetId)) {
+                refreshAfter = true;
+                throw Error('This file is no longer in that current product. Refresh usage to review its associations.');
+            }
+            if (!await verifyShop()) return;
+            if (canEditShop(context)) await openProductEditor(result.product,context,{isOriginCurrent:origin});
+            else openProductDetails(result.product);
+            if (!origin()) return;
+            const dialog = $('#product-editor') || $('#product-details');
+            dialog?.addEventListener('close',()=>{if(origin())$(`[data-media-product="${productId}"][data-media-asset="${assetId}"]`,grid)?.focus({preventScroll:true});},{once:true});
+        } catch (error) {
+            if (origin()) {
+                stickyUsageReason = true; setError($('#media-usage-error',root),error);
+                if ([403,404].includes(error.status)) await context.refreshShop().catch(()=>{});
+            }
+        } finally {
+            if (token === inspectSequence) {
+                inspecting = false; if (isMounted()) syncSelection();
+                if ((refreshAfter || needsUsageRefresh) && isMounted()) { needsUsageRefresh = false; void refreshAssets({afterCurrent:true}); }
+            }
+        }
+    };
     const handoff = async (ids, {clearSelection = false} = {}) => {
-        if (!writable() || opening || batch?.busy || !ids.length) return;
+        if (!writable() || opening || inspecting || batch?.busy || !ids.length) return;
         const token = ++handoffSequence;
         const isOriginCurrent = () => writable() && token === handoffSequence;
-        opening = true; selectionError = ''; selectionMessage = ''; syncSelection();
+        opening = true; selectionError = ''; selectionMessage = ''; stickyUsageReason = false; setError($('#media-usage-error',root),''); syncSelection();
         try {
-            const fresh = await shopApi({id: selectedShopId}, 'assets');
+            const fresh = await shopApi({id: selectedShopId}, assetsPath);
             if (!isOriginCurrent()) return;
             context.assets = fresh.assets || [];
-            assetRevision++;
+            assetRevision++; setError($('#media-usage-error',root),'');
             const lookup = new Map(context.assets.map(asset => [asset.id, asset]));
             const media = ids.map(id => lookup.get(id));
             if (media.some(asset => !selectableMedia(asset))) {
@@ -93,13 +199,17 @@ export async function renderMedia(root, context) {
         } catch (error) {
             if (isOriginCurrent()) selectionError = error.message || 'Your originals could not be checked. Try again before starting a product.';
         } finally {
-            if (token === handoffSequence) { opening = false; draw(); }
+            if (token === handoffSequence) { opening = false; draw(); if (needsUsageRefresh && isMounted()) { needsUsageRefresh = false; void refreshAssets({afterCurrent:true}); } }
         }
     };
     const onClick = event => {
         if (!isMounted()) return;
+        if (event.target.closest('#refresh-media-usage')) { stickyUsageReason = false; void refreshAssets({afterCurrent:true}); return; }
+        const product = event.target.closest('[data-media-product]');
+        if (product && !product.disabled) { void inspectUsage(product.dataset.mediaAsset, product.dataset.mediaProduct); return; }
         const tab = event.target.closest('[data-media-filter]');
         if (tab) {
+            inspectSequence++; inspecting = false; stickyUsageReason = false; setError($('#media-usage-error',root),'');
             filter = tab.dataset.mediaFilter;
             $$('[data-media-filter]', root).forEach(item => item.classList.toggle('selected', item === tab));
             draw();
@@ -107,7 +217,7 @@ export async function renderMedia(root, context) {
         if (event.target.closest('#media-cancel-selection')) {
             handoffSequence++;
             opening = false;
-            selection.clear(); selectionError = ''; selectionMessage = 'Selection cleared. Your files and products are unchanged.';
+            selection.clear(); selectionError = ''; stickyUsageReason = false; setError($('#media-usage-error',root),''); selectionMessage = 'Selection cleared. Your files and products are unchanged.';
             syncSelection();
         }
         if (event.target.closest('#media-create-selected')) void handoff(selection.ids, {clearSelection: true});
@@ -115,18 +225,21 @@ export async function renderMedia(root, context) {
         if (create && !create.disabled) void handoff([create.dataset.createMedia]);
     };
     const onChange = event => {
+        if (event.target.id === 'media-usage-filter') { inspectSequence++; inspecting = false; stickyUsageReason = false; setError($('#media-usage-error',root),''); usageFilter = ['all','used','unused','unknown'].includes(event.target.value) ? event.target.value : 'all'; draw(); return; }
         const input = event.target.closest('[data-select-media]');
         if (!input || !writable()) return;
-        if (opening) { syncSelection(); return; }
+        if (opening || inspecting) { syncSelection(); return; }
         const asset = context.assets.find(value => value.id === input.dataset.selectMedia);
         if (!asset || input.checked === selection.has(asset.id)) return;
         selectionError = selection.toggle(asset, context.assets);
-        selectionMessage = '';
+        stickyUsageReason = false; setError($('#media-usage-error',root),''); selectionMessage = '';
         handoffSequence++;
         syncSelection();
     };
+    const onUsageToggle = event => { if (isMounted() && event.target.matches('.media-usage-products')) { populateUsage(event.target); syncSelection(); } };
     root.addEventListener('click', onClick);
     root.addEventListener('change', onChange);
+    root.addEventListener('toggle', onUsageToggle,true);
     if (fileInput) {
         batch = createUploadBatch({
             root: $('#library-upload-batch', root),
@@ -136,18 +249,20 @@ export async function renderMedia(root, context) {
             onSaved: asset => {
                 if (!isMounted()) return;
                 const savedIndex = context.assets.findIndex(a => a.id === asset.id);
-                if (savedIndex < 0) context.assets.unshift(asset);
-                else context.assets[savedIndex] = asset;
-                assetRevision++;
+                const saved = {...(savedIndex < 0 ? {} : context.assets[savedIndex]),...asset};
+                delete saved.productUsage;
+                if (savedIndex < 0) context.assets.unshift(saved);
+                else context.assets[savedIndex] = saved;
+                assetRevision++; needsUsageRefresh = true;
                 draw();
             },
-            onBusy: () => syncSelection(),
+            onBusy: busy => { syncSelection(); if (!busy && needsUsageRefresh) { needsUsageRefresh = false; void refreshAssets({afterCurrent:true}); } },
         });
         fileInput.onchange = async () => {
             const files = [...fileInput.files];
-            if (!files.length || fileInput.disabled || batch.busy || opening || !isMounted()) return;
+            if (!files.length || fileInput.disabled || batch.busy || opening || inspecting || !isMounted()) return;
             fileInput.value = '';
-            setError($('#library-error', root), '');
+            setError($('#library-error', root), ''); stickyUsageReason = false; setError($('#media-usage-error',root),'');
             try { await batch.add(files); }
             catch (error) { if (isMounted()) setError($('#library-error', root), error); }
         };
@@ -155,24 +270,13 @@ export async function renderMedia(root, context) {
     draw();
     const poll = async () => {
         if (stopped) return;
-        try {
-            if (!batch?.busy && !opening && context.assets.some(asset => asset.validationStatus === 'pending')) {
-                const revision = assetRevision, data = await shopApi({id: selectedShopId}, 'assets');
-                if (!isMounted()) return;
-                if (!batch?.busy && !opening && assetRevision === revision) {
-                    context.assets = data.assets || [];
-                    const removed = selection.reconcile(context.assets);
-                    if (removed) selectionError = `${removed} selected ${removed === 1 ? 'file is' : 'files are'} no longer available. Review the remaining selection before continuing.`;
-                    draw();
-                }
-            }
-        } catch { /* The next explicit handoff always rechecks current saved files. */ }
-        if (!stopped) timer = setTimeout(poll, 8000);
+        if (!batch?.busy && !opening && !inspecting && context.assets.some(asset => asset.validationStatus === 'pending')) await refreshAssets();
+        if (!stopped) timer = setTimeout(poll,8000);
     };
     timer = setTimeout(poll, 8000);
     return () => {
-        stopped = true; handoffSequence++; selection.clear(); clearTimeout(timer); batch?.dispose();
-        root.removeEventListener('click', onClick); root.removeEventListener('change', onChange);
+        stopped = true; handoffSequence++; inspectSequence++; selection.clear(); clearTimeout(timer); batch?.dispose();
+        root.removeEventListener('click', onClick); root.removeEventListener('change', onChange); root.removeEventListener('toggle',onUsageToggle,true);
         if (fileInput) fileInput.onchange = null;
         for (const video of $$('video', root)) video.pause();
     };
