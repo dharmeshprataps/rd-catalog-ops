@@ -3,8 +3,7 @@ import {first,all,fail,strictObject,textField,validId,uuid,sha256,nowIso} from '
 import {DEFAULT_THEME} from '../server/config.mjs';
 import {shopView,requireMembership} from '../server/auth.mjs';
 import {productFromSource} from '../server/source-products.mjs';
-import {handleCatalog} from '../server/catalog.mjs';
-import {linkedSourceProducts} from '../server/source-links.mjs';
+import {linkedSourceProducts,sourceProductLinksExplicit} from '../server/source-links.mjs';
 
 export async function migrateOwner(env,data){
  strictObject(data,['legacyAccountId','email','shopName','slug','requestId','profileUrl']);
@@ -37,6 +36,7 @@ export async function bootstrapPreview(env,data){
  for(const entry of data.entries){
   const source=await first(env,'SELECT * FROM v2_sources WHERE id=? AND shop_id=?',entry.sourceId,data.shopId);if(!source)fail(404,'Source not found.','source_not_found');
   const linked=await linkedSourceProducts(env,data.shopId,source);if(linked.length>1)fail(409,'Choose a specific product for a source with several linked products.','preview_conflict');if(linked.length===1)continue;
+  if(sourceProductLinksExplicit(source))fail(409,'The seller removed this post from its product. Choose a different post or ask the seller to link it again.','preview_conflict');
   const media=await all(env,"SELECT a.* FROM v2_source_assets sa JOIN v2_assets a ON a.id=sa.asset_id WHERE sa.source_id=? AND a.shop_id=? AND a.validation_status='ready'",entry.sourceId,data.shopId);
   if(!media.some(asset=>asset.kind==='photo'))fail(400,'Add a usable original photo before preparing this preview.','image_required');
   const evidence=await all(env,"SELECT s.output_json FROM v2_job_stages s JOIN v2_jobs j ON j.id=s.job_id WHERE s.source_id=? AND j.shop_id=? AND s.stage='asset_attestation' AND s.status='complete'",entry.sourceId,data.shopId);
@@ -51,11 +51,9 @@ export async function bootstrapPreview(env,data){
  }
  const productIds=[];
  for(const entry of data.entries){
-  const existing=await first(env,'SELECT id FROM v2_products WHERE id=? AND shop_id=?',entry.sourceId,data.shopId);
   const url=`https://operator.local/api/v2/shops/${data.shopId}/sources/${entry.sourceId}/product`,headers={'content-type':'application/json',origin:'https://operator.local'};
-  const response=await productFromSource(new Request(url,{method:'POST',headers,body:JSON.stringify({title:entry.title})}),env,user,data.shopId,entry.sourceId),result=await response.json();
+  const response=await productFromSource(new Request(url,{method:'POST',headers,body:JSON.stringify({title:entry.title})}),env,user,data.shopId,entry.sourceId,{initialStatus:'active'}),result=await response.json();
   if(!response.ok||!result.product)fail(409,'The source preview could not be prepared.','preview_conflict');productIds.push(result.product.id);
-  if(!existing&&result.product.id===entry.sourceId&&result.product.version===1&&result.product.status==='draft'){const update=await handleCatalog(new Request(url,{method:'PATCH',headers,body:JSON.stringify({expectedVersion:result.product.version,status:'active'})}),env,user,data.shopId,'products/'+result.product.id);if(!update.ok)fail(409,'The preview product changed. Refresh before preparing again.','preview_conflict');}
  }
  const result={prepared:true,shopId:data.shopId,productIds,inputHash:digest};await env.DB.prepare("INSERT INTO v2_events(id,shop_id,type,payload_json,created_at) VALUES(?,?,'preview_prepared',?,?) ON CONFLICT(id) DO NOTHING").bind(data.requestId,data.shopId,JSON.stringify(result),nowIso()).run();return result;
 }

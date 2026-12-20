@@ -3,7 +3,8 @@ import {all,validId} from './core.mjs';
 import {assetView} from './media.mjs';
 
 export function sourceMetadata(source){try{const value=JSON.parse(source.metadata_json);return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return{};}}
-export function sourceProductIds(source){const ids=sourceMetadata(source).productIds;return[...new Set([...(Array.isArray(ids)?ids.slice(0,500):[]),source.id].filter(validId))];}
+export const sourceProductLinksExplicit=source=>sourceMetadata(source).productLinksExplicit===true;
+export function sourceProductIds(source){const metadata=sourceMetadata(source),ids=metadata.productIds;return[...new Set([...(Array.isArray(ids)?ids.slice(0,500):[]),...(metadata.productLinksExplicit===true?[]:[source.id])].filter(validId))];}
 export async function linkedSourceProducts(env,shopId,source){
  const ids=sourceProductIds(source),rows=await all(env,'SELECT id,title,status FROM v2_products WHERE shop_id=? AND id IN(SELECT value FROM json_each(?))',shopId,JSON.stringify(ids)),map=new Map(rows.map(row=>[row.id,row]));return ids.map(id=>map.get(id)).filter(Boolean);
 }

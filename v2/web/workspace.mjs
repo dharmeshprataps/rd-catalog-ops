@@ -3,6 +3,7 @@ import { $, $$, escape, icon, assetUrl, mediaTile, emptyState, enableImageFallba
 import { canEditShop, requireShopEdit, readOnlyNotice } from './permissions.mjs';
 import { openProductEditor, openProductDetails } from './products.mjs';
 import { openSourceAttachment } from './source-attachment.mjs';
+import { openSourceCorrection } from './source-correction.mjs';
 export async function renderMedia(root, context) {
     const editable = canEditShop(context);
     const selectedShopId = context.shop.id, data = await shopApi(context.shop, 'assets');
@@ -56,15 +57,16 @@ export async function renderMedia(root, context) {
 export async function renderImports(root, context) {
     const editable = canEditShop(context), selectedShopId = context.shop.id;
     let jobs = [], worker = {}, sources = [], summary = { captured: 0, photos: 0, videos: 0, usable: 0 }, timer, stopped = false, loading = false;
-    const pendingJobs = new Set(); let startingImport = false;
-    let closeAttachment = null;
+    let loadPromise = null, queuedRefresh = null;
+    const pendingJobs = new Set(), pendingSources = new Set(); let startingImport = false;
+    let closeAttachment = null, closeCorrection = null;
     root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">INSTAGRAM TO YOUR WEBSITE</p><h1>Start with what you have.</h1><p class="page-description">Bring your existing posts together. Keep the original media and make each product yours.</p></div></div>${editable ? '' : readOnlyNotice}<div class="import-layout"><section class="panel"><p class="eyebrow">YOUR PROFILE</p><h2>${editable ? 'Bring in a collection.' : 'Saved import information'}</h2>${editable ? `<form id="instagram-import-form"><label class="field">Instagram profile<input name="profileUrl" required maxlength="500" placeholder="https://www.instagram.com/yourshop/" autocomplete="off" autocapitalize="none" spellcheck="false"><small>A public profile URL or @handle.</small></label><label class="field">Posts to check<input name="limit" type="number" min="1" max="100" value="30" required><small>First accessible posts in profile order, including pinned posts.</small></label><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p><button class="button primary" type="submit" id="start-import">Prepare my content ${icon('imports')}</button><p class="helper">Use a profile and media you have permission to share. Your uploaded products and edits stay saved.</p></form>` : `<p class="muted">Review collected posts and import progress. An owner or editor can start or resume an import.</p><p id="import-worker-status" class="soft-note">Checking importer availability…</p><p id="import-error" class="form-error" role="alert" hidden></p>`}</section><section class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR PROGRESS</p><h2>Saved, step by step.</h2></div><button class="quiet-link" id="refresh-imports">Refresh</button></div><div id="import-jobs"></div></section></div><section class="saved-source-section"><div class="panel-heading"><div><p class="eyebrow">YOUR SOURCE CONTENT</p><h2>${editable ? 'Turn a saved post into a piece.' : 'Saved Instagram posts'}</h2><p id="source-summary" class="muted"></p></div></div><div id="source-cards" class="source-cards"></div></section>`;
     const jobState = job => ({ queued: 'Waiting to start', leased: 'Collecting content', collecting: 'Collecting content', processing: 'Checking media', blocked: 'Needs attention', complete: 'Ready for review', completed: 'Ready for review', partial: 'Partly ready', failed: 'Processing paused', cancelled: 'Stopped' }[job.status] || job.stage?.replaceAll('_', ' ') || job.status);
     const sourceCard = source => {
         const photo = source.photos?.find(asset => assetUrl(asset)), video = source.videos?.find(asset => assetUrl(asset));
         const linked = Array.isArray(source.products) ? source.products : [];
         const canAttach = editable && (photo || video) && context.products.some(product => product.status !== 'archived' && !linked.some(item => item.id === product.id));
-        const open = linked.map(product => `<button type="button" class="button secondary small" data-source-open-product="${escape(product.id)}">${linked.length > 1 ? 'Open ' + escape(product.title) : product.status === 'archived' ? 'Open archived product' : 'Open product'}</button>`).join('');
+        const open = linked.map(product => `<span class="source-association"><button type="button" class="button secondary small" data-source-open-product="${escape(product.id)}">Open ${escape(product.title)}${product.status === 'archived' ? ' (archived)' : ''}</button>${editable ? `<button type="button" class="quiet-link" data-source-correct="${escape(source.id)}" data-source-from="${escape(product.id)}" aria-label="Correct link to ${escape(product.title)}">Correct link</button>` : ''}</span>`).join('');
         return `<article class="source-card">${mediaTile(photo || video)}<div><p class="eyebrow">${photo || video ? 'ORIGINAL MEDIA' : 'NEEDS AN IMAGE'}</p><p class="source-caption">${escape(source.caption || 'Saved Instagram post')}</p><div class="source-card-actions">${open}${editable && photo && !linked.length ? `<button class="button secondary small" data-source-product="${escape(source.id)}">Create product</button>` : ''}${canAttach ? `<button type="button" class="quiet-link" data-source-attach="${escape(source.id)}">Add to existing product</button>` : ''}${!photo && !video ? '<span class="helper">Add a clean original image to use this post.</span>' : !photo && !linked.length ? '<span class="helper">Add this video to a product with its own photo cover.</span>' : ''}${safeUrl(source.url) ? `<a class="quiet-link" href="${escape(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">Original post ${icon('external')}</a>` : ''}</div></div></article>`;
     };
     const draw = () => {
@@ -75,24 +77,29 @@ export async function renderImports(root, context) {
         $('#source-cards', root).innerHTML = sources.map(sourceCard).join('') || emptyState('Your source content will appear here.', 'You can also add photos and videos directly from Media.');
         enableImageFallback($('#source-cards', root));
     };
-    const load = async () => { if (loading || stopped)
-        return; loading = true; try {
-        const [a, b] = await Promise.all([shopApi(context.shop, 'imports'), shopApi(context.shop, 'sources')]);
-        if (stopped || !root.isConnected)
-            return;
-        jobs = (a.jobs || []).filter(job => job.kind === 'instagram_import');
-        worker = a.worker || {};
-        sources = b.sources || [];
-        summary = b.summary || summary;
-        draw();
-    }
-    catch (error) {
-        if (!stopped)
-            setError($('#import-error', root), error);
-    }
-    finally {
-        loading = false;
-    } };
+    const load = ({afterCurrent = false} = {}) => {
+        if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return Promise.resolve();
+        if (loadPromise) {
+            if (!afterCurrent) return loadPromise;
+            if (!queuedRefresh) queuedRefresh = loadPromise.then(() => { queuedRefresh = null; return load(); });
+            return queuedRefresh;
+        }
+        loadPromise = (async () => {
+            loading = true;
+            try {
+                const [a, b] = await Promise.all([shopApi({id: selectedShopId}, 'imports'), shopApi({id: selectedShopId}, 'sources')]);
+                if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
+                jobs = (a.jobs || []).filter(job => job.kind === 'instagram_import');
+                worker = a.worker || {};
+                sources = b.sources || [];
+                summary = b.summary || summary;
+                draw();
+            } catch (error) {
+                if (!stopped && root.isConnected) setError($('#import-error', root), error);
+            } finally { loading = false; }
+        })().finally(() => { loadPromise = null; });
+        return loadPromise;
+    };
     await load();
     $('#refresh-imports', root).onclick = load;
     const importForm = $('#instagram-import-form', root);
@@ -103,7 +110,7 @@ export async function renderImports(root, context) {
             profileUrl = 'https://www.instagram.com/' + profileUrl.replace(/^@/, '') + '/';
         await shopApi(context.shop, 'imports', { method: 'POST', data: { profileUrl, limit: Number(form.elements.limit.value), requestId: crypto.randomUUID() } });
         toast('Your import is saved in the queue.');
-        await load();
+        await load({afterCurrent:true});
     }
     catch (error) {
         setError($('#import-error', root), error);
@@ -122,7 +129,7 @@ export async function renderImports(root, context) {
             await shopApi(context.shop, 'imports/' + jobId + (resume ? '/retry' : '/cancel'), { method: 'POST', data: {} });
             if (resume)
                 toast('Your saved import is queued to continue.');
-            await load();
+            await load({afterCurrent:true});
         }
         catch (error) {
             if (!stopped)
@@ -144,6 +151,26 @@ export async function renderImports(root, context) {
             finally { buttonBusy(open, false); }
             return;
         }
+        const correct = event.target.closest('[data-source-correct]');
+        if (correct) {
+            if (!await requireShopEdit(context) || stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
+            const source = sources.find(item => item.id === correct.dataset.sourceCorrect);
+            if (!source) return;
+            closeCorrection?.({force:true});
+            closeCorrection = openSourceCorrection(source, correct.dataset.sourceFrom, context, {
+                onSaved: async () => { if (!stopped && root.isConnected && context.shop?.id === selectedShopId) await load({afterCurrent:true}); },
+                onEditGallery: async id => {
+                    if (stopped || context.shop?.id !== selectedShopId) return;
+                    await context.navigate('collection');
+                    if (context.shop?.id !== selectedShopId || !canEditShop(context)) return;
+                    const collectionGrid = $('#collection-grid');
+                    if (!collectionGrid) return;
+                    const result = await shopApi({id: selectedShopId}, 'products/' + encodeURIComponent(id));
+                    if (context.shop?.id === selectedShopId && canEditShop(context) && collectionGrid.isConnected && $('#collection-grid') === collectionGrid) await openProductEditor(result.product, context);
+                }
+            });
+            return;
+        }
         const attach = event.target.closest('[data-source-attach]');
         if (attach && await requireShopEdit(context)) {
             const source = sources.find(item => item.id === attach.dataset.sourceAttach);
@@ -155,7 +182,7 @@ export async function renderImports(root, context) {
                     const data = await shopApi({id: selectedShopId}, 'products');
                     if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
                     context.products = data.products || [];
-                    await load();
+                    await load({afterCurrent:true});
                     if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
                     toast(result.reused ? 'This post is already linked. Your product edits stay saved.' : 'Saved media added to the product draft. Review it before publishing.');
                     openProductEditor(result.product, context);
@@ -163,30 +190,33 @@ export async function renderImports(root, context) {
             }
             return;
         }
-        const create = event.target.closest('[data-source-product]'); if (create && await requireShopEdit(context)) {
+        const create = event.target.closest('[data-source-product]'); if (create) {
+        const source = sources.find(item => item.id === create.dataset.sourceProduct);
+        if (!source || pendingSources.has(source.id)) return; pendingSources.add(source.id);
         buttonBusy(create, true, 'Creating draft…');
         try {
-            const result = await shopApi(context.shop, 'sources/' + create.dataset.sourceProduct + '/product', { method: 'POST', data: {} });
+            if (!await requireShopEdit(context) || stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
+            const result = await shopApi({id: selectedShopId}, 'sources/' + source.id + '/product', { method: 'POST', data: {expectedSourceVersion: source.version} });
             if (!await context.refreshShop() || stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
             const data = await shopApi({id: selectedShopId}, 'products');
             if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
             context.products = data.products || [];
-            await load();
+            await load({afterCurrent:true});
             if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
             toast('A private product draft is ready.');
             openProductEditor(result.product, context);
         }
         catch (error) {
-            setError($('#import-error', root), error);
+            if (!stopped && root.isConnected) { setError($('#import-error', root), error); if (error.status === 409) await load(); }
         }
         finally {
-            buttonBusy(create, false);
+            pendingSources.delete(source.id); buttonBusy(create, false);
         }
     } });
     const poll = async () => { await load(); if (!stopped)
         timer = setTimeout(poll, 7000); };
     timer = setTimeout(poll, 7000);
-    return () => { stopped = true; clearTimeout(timer); closeAttachment?.({force:true}); };
+    return () => { stopped = true; clearTimeout(timer); closeAttachment?.({force:true}); closeCorrection?.({force:true}); };
 }
 export async function renderSettings(root, context) {
     const selectedShopId = context.shop.id;

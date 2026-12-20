@@ -109,3 +109,31 @@ test('an original deduplicated against a manual upload needs exact source hash a
  const addEvidence=hash=>f.db.prepare("INSERT INTO v2_job_stages(id,job_id,stage_key,source_id,stage,status,output_json,attempt_count,updated_at) VALUES(?,?,?,?, 'asset_attestation','complete',?,1,?) ON CONFLICT(job_id,stage_key) DO UPDATE SET output_json=excluded.output_json").run(randomUUID(),jobId,'asset:'+source.id+':'+source.asset.id,source.id,JSON.stringify({assetId:source.asset.id,sha256:hash,provenance:'instagram_original'}),stamp);
  addEvidence('a'.repeat(64));await assert.rejects(bootstrapPreview(f.env,data),error=>error.code==='unverified_source');addEvidence(digest);const result=await bootstrapPreview(f.env,data);assert.deepEqual(result.productIds,[source.id]);assert.equal(f.db.prepare('SELECT provenance FROM v2_assets WHERE id=?').get(source.asset.id).provenance,'seller_upload');assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_publications').get().n,0);
 });
+
+test('a removed source link survives an operator retry and preserves the published dress', async t => {
+ const f = await previewFixture(t);
+ const source = await f.source();
+ const originalRequest = f.request([source]);
+ const receipt = await bootstrapPreview(f.env, originalRequest);
+ const shopVersion = () => f.db.prepare('SELECT draft_version FROM v2_shops WHERE id=?').get(f.shop.id).draft_version;
+ const live = async () => (await (await f.api('storefront/' + f.shop.slug)).json()).storefront;
+ const product = async () => (await (await f.seller('products/' + source.id)).json()).product;
+ assert.equal((await f.seller('', {method:'PATCH', data:{expectedVersion:shopVersion(), whatsappNumber:'919876543210'}})).status, 200);
+ assert.equal((await f.seller('publish', {method:'POST', data:{expectedVersion:shopVersion()}})).status, 200);
+ const before = await live();
+ const dress = await product();
+ const fresh = await f.source();
+ const list = (await (await f.seller('sources')).json()).sources;
+ const corrected = await f.seller('sources/' + source.id + '/correct', {method:'POST', data:{
+  fromProductId:source.id, toProductId:null, expectedSourceVersion:list.find(post => post.id === source.id).version
+ }});
+ assert.equal(corrected.status, 200, await corrected.clone().text());
+ // An old receipt records what happened at that time. It cannot reapply the operation.
+ assert.deepEqual(await bootstrapPreview(f.env, originalRequest), receipt);
+ await assert.rejects(bootstrapPreview(f.env, f.request([fresh, source])), err => err.code === 'preview_conflict');
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_products').get().n, 1);
+ assert.deepEqual((await (await f.seller('sources')).json()).sources.find(post => post.id === source.id).productIds, []);
+ assert.deepEqual(await product(), dress);
+ assert.deepEqual(await live(), before);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_publications').get().n, 1);
+});

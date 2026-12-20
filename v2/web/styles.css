@@ -44,3 +44,9 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 .product-details-dialog .editor-layout { padding-bottom: 1.5rem; }
 @media (max-width: 480px) { .saved-facts > div { grid-template-columns: 1fr; gap: .25rem; } }
 .workspace-actions #publish-website[hidden] { display: none; }
+.source-association { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; max-width: 100%; }
+.source-correction-dialog { max-height: calc(100dvh - 24px); overflow-y: auto; }
+.source-correction-dialog .source-correction-caption { max-height: 8rem; overflow-y: auto; white-space: pre-wrap; }
+.source-correction-dialog [hidden] { display: none; }
+.source-correction-dialog .dialog-body { overflow-wrap: anywhere; }
+.source-correction-dialog select { font-size: 16px; }
