@@ -226,3 +226,49 @@ test('trusted source-media writes still obey worker lease guards without requiri
   await assert.rejects(putAsset(f.env, f.shop.id, {bytes: png(), provenance: 'instagram_original', guard}), error => error.status === 409 && error.code === 'lease_expired');
   assert.deepEqual(f.state(), before);
 });
+
+test('refresh hides unfinished object-store reservations and cannot attach them, while exact-byte recovery reveals one saved asset', async t => {
+  const f = await setup(t), editor = f.addAccount('editor'), viewer = f.addAccount('viewer'), saved = await f.upload(f.user, png({colour: 45}));
+  const list = async user => (await (await handleCatalog(f.request(`shops/${f.shop.id}/assets`), f.env, user, f.shop.id, 'assets')).json()).assets;
+  for (const bytes of [png({colour: 46}), mp4()]) {
+    f.bucket.failPut = true;
+    await assert.rejects(f.upload(f.user, bytes), /Simulated bucket failure/);
+    const receipt = f.db.prepare("SELECT * FROM v2_assets WHERE validation_status='uploading'").get();
+    assert.ok(receipt);
+    assert.equal(f.objects.has(receipt.object_key), false);
+    assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_jobs WHERE request_id=?').get(receipt.id).n, 0);
+    for (const member of [f.user, editor, viewer]) {
+      const assets = await list(member);
+      assert.equal(assets.some(asset => asset.id === receipt.id), false);
+      assert.equal(assets.some(asset => asset.id === saved.id), true);
+    }
+    const before = f.state();
+    await assert.rejects(handleCatalog(f.request(`shops/${f.shop.id}/products`, {method: 'POST', data: {title: 'No unfinished media', media: [{assetId: receipt.id}]}}), f.env, f.user, f.shop.id, 'products'), error => error.status === 400 && error.code === 'foreign_media');
+    assert.deepEqual(f.state(), before);
+    f.bucket.failPut = false;
+    const recovered = await f.upload(editor, bytes);
+    assert.equal(recovered.id, receipt.id);
+    assert.equal(recovered.validationStatus, receipt.kind === 'video' ? 'pending' : 'ready');
+    assert.equal((await list(f.user)).filter(asset => asset.id === receipt.id).length, 1);
+    assert.equal(f.db.prepare('SELECT sha256 FROM v2_assets WHERE id=?').get(receipt.id).sha256, receipt.sha256);
+  }
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_assets').get().n, 3);
+  assert.equal(f.objects.size, 3);
+});
+
+test('a lost upload acknowledgement is safely retried with the same bytes without duplicating media or video processing', async t => {
+  const f = await setup(t), editor = f.addAccount('editor');
+  for (const bytes of [png(), mp4()]) {
+    const unreceived = await uploadAsset(f.uploadRequest(bytes), f.env, f.shop.id, f.user.id);
+    assert.equal(unreceived.status, 201);
+    // The server committed, but the caller never consumed the acknowledgement.
+    await unreceived.body.cancel();
+    const before = f.state(), receipt = f.db.prepare('SELECT * FROM v2_assets ORDER BY rowid DESC LIMIT 1').get();
+    const retried = await f.upload(editor, bytes);
+    assert.equal(retried.id, receipt.id);
+    assert.deepEqual(f.state(), before);
+  }
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_assets').get().n, 2);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM v2_jobs').get().n, 1);
+  assert.equal(f.objects.size, 2);
+});

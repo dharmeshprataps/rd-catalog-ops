@@ -2,6 +2,7 @@ import { api, shopApi, uploadAsset } from './api.mjs';
 import { $, $$, escape, assetUrl, money, icon, mediaTile, emptyState, enableImageFallback, safeUrl, setError, toast, buttonBusy } from './dom.mjs';
 import { coverOf } from './storefront.mjs';
 import { shareProduct, shareCollection, copyCollection, shareableCollections, showManualCopy } from './sharing.mjs';
+import {createUploadBatch} from './upload-batch.mjs';
 import { canEditShop, requireShopEdit, readOnlyNotice } from './permissions.mjs';
 import { MEASUREMENT_FIELDS, customerMeasurements, measurementEditor, readMeasurementEditor, inferredFitChecks, convertMeasurementValues } from './measurements.mjs';
 const PRODUCT_FIELDS = ['title', 'description', 'colour', 'fabric', 'work', 'availability'];
@@ -169,15 +170,17 @@ export async function renderCollection(root, context) {
 }
 export async function openProductEditor(product, context, { initialMedia = [], initialTitle = '', focusMeasurements = false } = {}) {
     if (!await requireShopEdit(context) || $('#product-editor')) return;
-    const editorShopId = context.shop.id, dialog = document.createElement('dialog');
+    const editorShopId = context.shop.id, editorRoute = location.pathname + location.search + location.hash, dialog = document.createElement('dialog');
     dialog.className = 'editor-dialog';
     dialog.id = 'product-editor';
-    let media = [...(product?.media || initialMedia)];
+    let media = [...new Map((product?.media || initialMedia).map(asset => [asset.id, asset])).values()];
+    const uploadOrder = new Map(), removedAt = new Map(), selectedAt = new Map();
+    let galleryRevision = 0, nextUploadIndex = 0;
     const needsCoverChoice = product?.coverAssetId === null && media.some(m => m.kind === 'photo');
     let coverAssetId = product ? product.coverAssetId : media.find(m => m.kind === 'photo')?.id || null;
-    let uploading = false, saving = false, dirty = false;
+    let uploading = false, saving = false, dirty = false, editorDisposed = false, coverEdited = false;
     const values = { title: product?.title || initialTitle, description: product?.description || '', colour: product?.colour || '', fabric: product?.fabric || '', work: product?.work || '', availability: product?.availability || '', priceMinor: product?.priceMinor ?? null, priceOnRequest: product?.priceOnRequest ?? true, sizes: product?.sizes || [], reelUrls: product?.reelUrls || [] };
-    dialog.innerHTML = `<form id="product-editor-form"><header class="dialog-header"><div><p class="eyebrow">${product ? 'EDIT PIECE' : 'ADD A PIECE'}</p><h2>${product ? 'Make the details yours.' : 'Start with the original.'}</h2></div><button type="button" class="icon-button close-editor" aria-label="Close product editor">${icon('close')}</button></header><div class="editor-layout"><section class="editor-media"><div class="panel-heading"><div><h3>Photos & videos</h3><p class="muted">Choose a clear original photo for the cover.</p></div><button type="button" class="quiet-link" id="choose-library">Choose from media</button></div><label class="upload-drop"><input id="product-files" type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4"><span>${icon('plus')}</span><strong>Add photos or videos</strong><small>JPEG, PNG, WebP up to 8 MB · MP4 up to 25 MB</small></label><p id="product-upload-status" class="helper" role="status"></p><div id="editor-gallery" class="editor-gallery"></div><label class="field">Original Instagram links <span class="optional">optional</span><textarea name="reelUrls" rows="3" placeholder="One Reel or post link per line">${escape(values.reelUrls.join('\n'))}</textarea><small>Keep original source links alongside your own media.</small></label></section><section class="editor-details"><label class="field">Product name <span class="required">required</span><input name="title" value="${escape(values.title)}" maxlength="180" required placeholder="For example, rose embroidered lehenga"></label><label class="field">Description<textarea name="description" rows="4" maxlength="4000" placeholder="What would you like a customer to know?">${escape(values.description)}</textarea></label><div class="form-pair"><label class="field">Price (₹)<input name="price" type="number" min="0" step="0.01" value="${values.priceMinor === null ? '' : values.priceMinor / 100}" ${values.priceOnRequest ? 'disabled' : ''} placeholder="0.00"></label><label class="switch-field price-request"><input name="priceOnRequest" type="checkbox" ${values.priceOnRequest ? 'checked' : ''}><span>Price on request</span></label></div><label class="field">Sizes<input name="sizes" value="${escape(values.sizes.join(', '))}" placeholder="S, M, L, XL"><small>Separate sizes with commas. Leave unknown details empty.</small></label><div class="form-pair"><label class="field">Colour<input name="colour" value="${escape(values.colour)}" maxlength="120"></label><label class="field">Fabric<input name="fabric" value="${escape(values.fabric)}" maxlength="120"></label></div><label class="field">Work / embellishment<input name="work" value="${escape(values.work)}" maxlength="300" placeholder="Only details you can confirm"></label><label class="field">Availability<input name="availability" value="${escape(values.availability)}" maxlength="120" placeholder="For example, made to order"></label><label class="field">Display order<input name="sortOrder" type="number" min="0" step="1" value="${product?.sortOrder ?? context.products?.length ?? 0}"><small>Smaller numbers appear first in your collection.</small></label>${measurementEditor({ ...product, title: values.title, description: values.description })}<p class="soft-note">These details belong to your product. An Instagram re-import will preserve your corrections.</p></section></div><footer class="dialog-footer"><p id="product-editor-error" class="form-error" role="alert" hidden></p><span class="helper">${product ? statusLabel(product.status) : 'Private until you publish your website.'}</span><div class="action-row">${product ? `<button type="button" class="button ghost" id="archive-product">${product.status === 'archived' ? 'Restore draft' : 'Archive'}</button>` : ''}<button type="submit" class="button secondary" name="action" value="draft">Save draft</button><button type="submit" class="button primary" name="action" value="active">Ready for website ${icon('check')}</button></div></footer></form>`;
+    dialog.innerHTML = `<form id="product-editor-form"><header class="dialog-header"><div><p class="eyebrow">${product ? 'EDIT PIECE' : 'ADD A PIECE'}</p><h2>${product ? 'Make the details yours.' : 'Start with the original.'}</h2></div><button type="button" class="icon-button close-editor" aria-label="Close product editor">${icon('close')}</button></header><div class="editor-layout"><section class="editor-media"><div class="panel-heading"><div><h3>Photos & videos</h3><p class="muted">Choose a clear original photo for the cover.</p></div><button type="button" class="quiet-link" id="choose-library">Choose from media</button></div><label class="upload-drop"><input id="product-files" type="file" multiple accept="image/jpeg,image/png,image/webp,video/mp4"><span>${icon('plus')}</span><strong>Add photos or videos</strong><small>JPEG, PNG, WebP up to 8 MB · MP4 up to 25 MB</small></label><div id="product-upload-status" class="upload-batch-results"></div><div id="editor-gallery" class="editor-gallery"></div><label class="field">Original Instagram links <span class="optional">optional</span><textarea name="reelUrls" rows="3" placeholder="One Reel or post link per line">${escape(values.reelUrls.join('\n'))}</textarea><small>Keep original source links alongside your own media.</small></label></section><section class="editor-details"><label class="field">Product name <span class="required">required</span><input name="title" value="${escape(values.title)}" maxlength="180" required placeholder="For example, rose embroidered lehenga"></label><label class="field">Description<textarea name="description" rows="4" maxlength="4000" placeholder="What would you like a customer to know?">${escape(values.description)}</textarea></label><div class="form-pair"><label class="field">Price (₹)<input name="price" type="number" min="0" step="0.01" value="${values.priceMinor === null ? '' : values.priceMinor / 100}" ${values.priceOnRequest ? 'disabled' : ''} placeholder="0.00"></label><label class="switch-field price-request"><input name="priceOnRequest" type="checkbox" ${values.priceOnRequest ? 'checked' : ''}><span>Price on request</span></label></div><label class="field">Sizes<input name="sizes" value="${escape(values.sizes.join(', '))}" placeholder="S, M, L, XL"><small>Separate sizes with commas. Leave unknown details empty.</small></label><div class="form-pair"><label class="field">Colour<input name="colour" value="${escape(values.colour)}" maxlength="120"></label><label class="field">Fabric<input name="fabric" value="${escape(values.fabric)}" maxlength="120"></label></div><label class="field">Work / embellishment<input name="work" value="${escape(values.work)}" maxlength="300" placeholder="Only details you can confirm"></label><label class="field">Availability<input name="availability" value="${escape(values.availability)}" maxlength="120" placeholder="For example, made to order"></label><label class="field">Display order<input name="sortOrder" type="number" min="0" step="1" value="${product?.sortOrder ?? context.products?.length ?? 0}"><small>Smaller numbers appear first in your collection.</small></label>${measurementEditor({ ...product, title: values.title, description: values.description })}<p class="soft-note">These details belong to your product. An Instagram re-import will preserve your corrections.</p></section></div><footer class="dialog-footer"><p id="product-editor-error" class="form-error" role="alert" hidden></p><span class="helper">${product ? statusLabel(product.status) : 'Private until you publish your website.'}</span><div class="action-row">${product ? `<button type="button" class="button ghost" id="archive-product">${product.status === 'archived' ? 'Restore draft' : 'Archive'}</button>` : ''}<button type="submit" class="button secondary" name="action" value="draft">Save draft</button><button type="submit" class="button primary" name="action" value="active">Ready for website ${icon('check')}</button></div></footer></form>`;
     document.body.append(dialog);
     dialog.showModal();
     const form = $('#product-editor-form', dialog);
@@ -228,12 +231,42 @@ export async function openProductEditor(product, context, { initialMedia = [], i
     }
     const drawGallery = () => { $('#editor-gallery', dialog).innerHTML = media.map((m, index) => `<article class="editor-media-card">${mediaTile(m)}${m.validationStatus === 'pending' ? '<span class="processing-badge">Video processing</span>' : ''}<div class="editor-media-controls">${m.kind === 'photo' ? `<button type="button" class="${m.id === coverAssetId ? 'selected' : ''}" data-cover="${escape(m.id)}">${m.id === coverAssetId ? 'Cover' : 'Make cover'}</button>` : '<span class="helper">Video</span>'}<button type="button" data-move="${index}" data-direction="-1" aria-label="Move media ${index + 1} earlier" ${!index ? 'disabled' : ''}>${icon('arrowUp')}</button><button type="button" data-move="${index}" data-direction="1" aria-label="Move media ${index + 1} later" ${index === media.length - 1 ? 'disabled' : ''}>${icon('arrowDown')}</button><button type="button" data-remove="${index}" aria-label="Remove media ${index + 1}">${icon('close')}</button></div></article>`).join(''); enableImageFallback($('#editor-gallery', dialog)); };
     drawGallery();
-    const close = () => { if (saving || uploading) {
+    const currentEditor = () => !editorDisposed && dialog.isConnected && context.shop?.id === editorShopId && canEditShop(context) && location.pathname + location.search + location.hash === editorRoute;
+    const fileInput = $('#product-files', dialog);
+    const syncEditorBusy = () => { fileInput.disabled = uploading || saving; for (const button of $$('button[type=submit],#archive-product', form)) button.disabled = uploading || saving; };
+    const batch = createUploadBatch({
+        root: $('#product-upload-status', dialog),
+        upload: file => uploadAsset({id: editorShopId}, file),
+        isCurrent: () => currentEditor() && !saving,
+        canUpload: () => requireShopEdit(context),
+        onSaved: (asset, index) => {
+            if (!currentEditor() || (removedAt.get(asset.id) ?? -1) > (selectedAt.get(index) ?? -1)) return;
+            removedAt.delete(asset.id);
+            const existing = media.findIndex(item => item.id === asset.id);
+            if (existing >= 0) media[existing] = {...media[existing], ...asset};
+            else {
+                // Insert a recovered file before later selections without reordering
+                // any items the seller has already moved or removed.
+                const before = media.findIndex(item => uploadOrder.has(item.id) && uploadOrder.get(item.id) > index);
+                if (before < 0) media.push(asset); else media.splice(before, 0, asset);
+                uploadOrder.set(asset.id, index);
+            }
+            if (!needsCoverChoice && !coverEdited && !coverAssetId && asset.kind === 'photo') coverAssetId = asset.id;
+            dirty = true; context.setDirty(true); drawGallery();
+        },
+        onBusy: busy => {
+            uploading = busy;
+            syncEditorBusy();
+        }
+    });
+    const disposeUploads = () => { if (editorDisposed) return; editorDisposed = true; batch.dispose?.(); };
+    dialog.addEventListener('close', disposeUploads, {once:true});
+    const close = () => { if (saving || batch.busy) {
         toast('Please wait for the current upload or save to finish.');
         return;
     } if (dirty && !confirm('You have unsaved product changes. Leave without saving?'))
         return; for (const v of $$('video', dialog))
-        v.pause(); context.setDirty(false); dialog.close(); dialog.remove(); };
+        v.pause(); disposeUploads(); context.setDirty(false); dialog.close(); dialog.remove(); };
     $('.close-editor', dialog).onclick = close;
     dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
     form.addEventListener('input', () => { dirty = true; context.setDirty(true); });
@@ -241,13 +274,17 @@ export async function openProductEditor(product, context, { initialMedia = [], i
     form.elements.priceOnRequest.onchange = () => { form.elements.price.disabled = form.elements.priceOnRequest.checked; dirty = true; context.setDirty(true); };
     $('#editor-gallery', dialog).onclick = e => { const cover = e.target.closest('[data-cover]'); if (cover) {
         coverAssetId = cover.dataset.cover;
+        coverEdited = true;
         dirty = true;
         context.setDirty(true);
         drawGallery();
     } const remove = e.target.closest('[data-remove]'); if (remove) {
         const [index] = [Number(remove.dataset.remove)], removed = media.splice(index, 1)[0];
-        if (removed.id === coverAssetId)
+        removedAt.set(removed.id, ++galleryRevision); uploadOrder.delete(removed.id);
+        if (removed.id === coverAssetId) {
+            coverEdited = true;
             coverAssetId = needsCoverChoice ? null : media.find(m => m.kind === 'photo')?.id || null;
+        }
         dirty = true;
         context.setDirty(true);
         drawGallery();
@@ -260,32 +297,21 @@ export async function openProductEditor(product, context, { initialMedia = [], i
             drawGallery();
         }
     } };
-    $('#product-files', dialog).onchange = async (e) => { const files = [...e.target.files]; if (!files.length || uploading || saving || !await requireShopEdit(context) || uploading || saving || !dialog.isConnected)
-        return; uploading = true; setError($('#product-editor-error', dialog), ''); for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        $('#product-upload-status', dialog).textContent = `Uploading ${i + 1} of ${files.length}: ${file.name}`;
-        try {
-            const asset = await uploadAsset({id: editorShopId}, file);
-            if (!dialog.isConnected || context.shop?.id !== editorShopId) return;
-            if (!media.some(m => m.id === asset.id))
-                media.push(asset);
-            if (!needsCoverChoice && !coverAssetId && asset.kind === 'photo')
-                coverAssetId = asset.id;
-            dirty = true;
-            context.setDirty(true);
-            drawGallery();
-        }
-        catch (error) {
-            setError($('#product-editor-error', dialog), error);
-        }
-    } uploading = false; $('#product-upload-status', dialog).textContent = 'Completed uploads are saved in your media library.'; e.target.value = ''; };
-    $('#choose-library', dialog).onclick = () => openMediaPicker(context, { selected: media.map(m => m.id), onChoose: assets => { for (const asset of assets)
-            if (!media.some(m => m.id === asset.id))
-                media.push(asset); if (!needsCoverChoice && !coverAssetId)
+    fileInput.onchange = () => {
+        const files = [...fileInput.files]; fileInput.value = '';
+        if (!files.length || uploading || saving || !currentEditor()) return;
+        setError($('#product-editor-error', dialog), '');
+        for (const file of files) selectedAt.set(nextUploadIndex++, galleryRevision);
+        batch.add(files);
+    };
+    $('#choose-library', dialog).onclick = () => openMediaPicker(context, { selected: media.map(m => m.id), onChoose: assets => { if (!currentEditor()) return; for (const asset of assets) {
+            removedAt.delete(asset.id);
+            if (!media.some(m => m.id === asset.id)) media.push(asset);
+        } if (!needsCoverChoice && !coverEdited && !coverAssetId)
             coverAssetId = media.find(m => m.kind === 'photo')?.id || null; dirty = true; context.setDirty(true); drawGallery(); } });
-    const save = async (status, button) => { if (uploading || saving || !await requireShopEdit(context) || uploading || saving || !dialog.isConnected)
+    const save = async (status, button) => { if (uploading || saving || !currentEditor() || !await requireShopEdit(context) || uploading || saving || !currentEditor())
         return; if (!form.reportValidity())
-        return; setError($('#product-editor-error', dialog), ''); saving = true; buttonBusy(button, true); try {
+        return; setError($('#product-editor-error', dialog), ''); saving = true; buttonBusy(button, true); syncEditorBusy(); try {
         const payload = Object.fromEntries(PRODUCT_FIELDS.map(key => [key, form.elements[key].value.trim()]));
         payload.priceOnRequest = form.elements.priceOnRequest.checked;
         payload.priceMinor = payload.priceOnRequest || form.elements.price.value === '' ? null : Math.round(Number(form.elements.price.value) * 100);
@@ -302,6 +328,7 @@ export async function openProductEditor(product, context, { initialMedia = [], i
         await shopApi({id: editorShopId}, product ? 'products/' + product.id : 'products', { method: product ? 'PATCH' : 'POST', data: payload });
         if (!dialog.isConnected || context.shop?.id !== editorShopId) return;
         dirty = false;
+        disposeUploads();
         context.setDirty(false);
         dialog.close();
         dialog.remove();
@@ -314,6 +341,7 @@ export async function openProductEditor(product, context, { initialMedia = [], i
     finally {
         saving = false;
         buttonBusy(button, false);
+        if (dialog.isConnected) syncEditorBusy();
     } };
     form.onsubmit = e => { e.preventDefault(); save(e.submitter?.value || 'draft', e.submitter); };
     $('#archive-product', dialog)?.addEventListener('click', e => save(product.status === 'archived' ? 'draft' : 'archived', e.currentTarget));

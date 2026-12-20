@@ -88,7 +88,7 @@ export async function handleCatalog(request,env,user,shopId,tail=''){
  if(!['GET','HEAD'].includes(method))sameOrigin(request);
  if(!path&&method==='GET')return json({shop:memberShopView(shop),theme:themeView(await first(env,'SELECT * FROM v2_themes WHERE shop_id=?',shop.id))});
  if(!path&&method==='PATCH')return json(await saveShop(env,user,shop,await readJson(request)));
- if(path==='assets'&&method==='GET')return json({assets:(await all(env,'SELECT * FROM v2_assets WHERE shop_id=? ORDER BY created_at DESC,id LIMIT 1000',shop.id)).map(assetView)});
+ if(path==='assets'&&method==='GET')return json({assets:(await all(env,"SELECT * FROM v2_assets WHERE shop_id=? AND validation_status IN ('ready','pending','rejected') ORDER BY created_at DESC,id LIMIT 1000",shop.id)).map(assetView)});
  if(path==='assets'&&method==='POST')return uploadAsset(request,env,shop.id,user.id);
  if(path==='products'&&method==='GET')return json({products:await readProducts(env,shop.id),draftVersion:shop.draft_version});
  if(path==='products'&&method==='POST')return json(await createProduct(env,user,shop.id,await readJson(request)),201);

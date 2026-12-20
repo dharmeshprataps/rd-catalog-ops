@@ -5,55 +5,70 @@ import { canEditShop, requireShopEdit, readOnlyNotice } from './permissions.mjs'
 import { openProductEditor, openProductDetails } from './products.mjs';
 import { openSourceAttachment } from './source-attachment.mjs';
 import { openSourceCorrection } from './source-correction.mjs';
+import { createUploadBatch } from './upload-batch.mjs';
 export async function renderMedia(root, context) {
-    const editable = canEditShop(context);
     const selectedShopId = context.shop.id, data = await shopApi(context.shop, 'assets');
     if (!root.isConnected || context.shop?.id !== selectedShopId) return;
+    const editable = canEditShop(context);
     context.assets = data.assets || [];
-    let filter = 'all';
-    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR MEDIA LIBRARY</p><h1>Keep the originals close.</h1><p class="page-description">Photos and videos, ready for the next piece or a fresh look.</p></div>${editable ? `<label class="button primary upload-button">${icon('plus')} Upload media<input type="file" id="library-files" multiple accept="image/jpeg,image/png,image/webp,video/mp4"></label>` : ''}</div>${editable ? '' : readOnlyNotice}<div class="panel media-upload-note"><span>${icon('image')}</span><p>Your original photos stay intact. Videos become playable after they finish processing. ${editable ? 'If processing stops, upload the same original video to retry, or choose a different original file.' : 'An owner or editor can upload files and resume stopped processing.'}</p><small>Photos up to 8 MB · MP4 videos up to 25 MB</small></div><p id="library-upload-status" class="helper" role="status"></p><p id="library-error" class="form-error" role="alert" hidden></p><div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter media"><button class="selected" data-media-filter="all">All media</button><button data-media-filter="photo">Photos</button><button data-media-filter="video">Videos</button></div><span class="helper" id="media-count"></span></div><div id="media-library-grid" class="media-library-grid"></div>`;
-    const draw = () => { const list = context.assets.filter(a => filter === 'all' || a.kind === filter); $('#media-count', root).textContent = `${list.length} saved ${list.length === 1 ? 'file' : 'files'}`; $('#media-library-grid', root).innerHTML = list.map(a => `<article class="library-card">${!editable && a.kind === 'video' && assetUrl(a) ? `<video controls playsinline preload="metadata" src="${escape(assetUrl(a))}" aria-label="Saved library video"></video>` : mediaTile(a)}<div><p><strong>${a.kind === 'video' ? 'Video' : 'Photo'}</strong><span class="status-dot ${a.validationStatus === 'ready' ? 'ready' : ''}"></span>${a.validationStatus === 'pending' ? 'Processing' : a.validationStatus === 'rejected' ? (a.kind === 'video' ? 'Processing stopped' : 'Needs replacement') : 'Ready'}</p><small>${(a.byteSize / 1024 / 1024).toFixed(1)} MB${a.width && a.height ? ' · ' + a.width + ' × ' + a.height : ''}</small>${editable ? `<button class="quiet-link" data-create-media="${escape(a.id)}">Use in a product ${icon('chevron')}</button>` : ''}</div></article>`).join('') || emptyState('Your originals will live here.', 'Upload photos or videos from your phone. You can use a file in more than one product.'); enableImageFallback($('#media-library-grid', root)); };
+    let filter = 'all', timer, stopped = false, assetRevision = 0, batch = null;
+    root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR MEDIA LIBRARY</p><h1>Keep the originals close.</h1><p class="page-description">Photos and videos, ready for the next piece or a fresh look.</p></div>${editable ? `<label class="button primary upload-button">${icon('plus')} Upload media<input type="file" id="library-files" multiple accept="image/jpeg,image/png,image/webp,video/mp4"></label>` : ''}</div>${editable ? '' : readOnlyNotice}<div class="panel media-upload-note"><span>${icon('image')}</span><p>Your original photos stay intact. Videos become playable after they finish processing. ${editable ? 'If processing stops, upload the same original video to retry, or choose a different original file.' : 'An owner or editor can upload files and resume stopped processing.'}</p><small>Photos up to 8 MB · MP4 videos up to 25 MB</small></div><section id="library-upload-batch" aria-label="Upload outcomes"></section><p id="library-error" class="form-error" role="alert" hidden></p><div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter media"><button class="selected" data-media-filter="all">All media</button><button data-media-filter="photo">Photos</button><button data-media-filter="video">Videos</button></div><span class="helper" id="media-count"></span></div><div id="media-library-grid" class="media-library-grid"></div>`;
+    const grid = $('#media-library-grid', root), isMounted = () => !stopped && root.isConnected && context.shop?.id === selectedShopId && grid.isConnected && root.contains(grid);
+    const draw = () => { if (!isMounted()) return; const writable = editable && canEditShop(context), list = context.assets.filter(a => filter === 'all' || a.kind === filter); $('#media-count', root).textContent = `${list.length} saved ${list.length === 1 ? 'file' : 'files'}`; grid.innerHTML = list.map(a => `<article class="library-card">${!writable && a.kind === 'video' && assetUrl(a) ? `<video controls playsinline preload="metadata" src="${escape(assetUrl(a))}" aria-label="Saved library video"></video>` : mediaTile(a)}<div><p><strong>${a.kind === 'video' ? 'Video' : 'Photo'}</strong><span class="status-dot ${a.validationStatus === 'ready' ? 'ready' : ''}"></span>${a.validationStatus === 'pending' ? 'Processing' : a.validationStatus === 'rejected' ? (a.kind === 'video' ? 'Processing stopped' : 'Needs replacement') : 'Ready'}</p><small>${(a.byteSize / 1024 / 1024).toFixed(1)} MB${a.width && a.height ? ' · ' + a.width + ' × ' + a.height : ''}</small>${writable ? `<button class="quiet-link" data-create-media="${escape(a.id)}">Use in a product ${icon('chevron')}</button>` : ''}</div></article>`).join('') || emptyState('Your originals will live here.', 'Upload photos or videos from your phone. You can use a file in more than one product.'); enableImageFallback(grid); };
     draw();
-    root.addEventListener('click', event => { const tab = event.target.closest('[data-media-filter]'); if (tab) {
+    const onClick = event => { if (!isMounted()) return; const tab = event.target.closest('[data-media-filter]'); if (tab) {
         filter = tab.dataset.mediaFilter;
         $$('[data-media-filter]', root).forEach(t => t.classList.toggle('selected', t === tab));
         draw();
-    } const create = event.target.closest('[data-create-media]'); if (create) {
+    } const create = event.target.closest('[data-create-media]'); if (create && canEditShop(context)) {
         const asset = context.assets.find(a => a.id === create.dataset.createMedia);
         openProductEditor(null, context, { initialMedia: [asset] });
-    } });
+    } };
+    root.addEventListener('click', onClick);
     const fileInput = $('#library-files', root);
-    if (fileInput) fileInput.onchange = async (event) => { const files = [...event.target.files]; if (!files.length || event.target.disabled) return; event.target.disabled = true; if (!await requireShopEdit(context) || !root.isConnected) { event.target.disabled = false; return; } setError($('#library-error', root), ''); let completed = 0; for (let i = 0; i < files.length; i++) {
-        try {
-            $('#library-upload-status', root).textContent = `Uploading ${i + 1} of ${files.length}: ${files[i].name}`;
-            const asset = await uploadAsset({id: selectedShopId}, files[i]);
-            if (!root.isConnected || context.shop?.id !== selectedShopId) return;
-            const savedIndex = context.assets.findIndex(a => a.id === asset.id);
-            if (savedIndex < 0)
-                context.assets.unshift(asset);
-            else
-                context.assets[savedIndex] = asset;
-            completed++;
-            draw();
-        }
-        catch (error) {
-            setError($('#library-error', root), error);
-        }
-    } $('#library-upload-status', root).textContent = `${completed} of ${files.length} files saved. Completed uploads stay in your library.`; event.target.disabled = false; event.target.value = ''; await context.refreshShop(); };
-    let timer, stopped = false;
+    if (fileInput) {
+        batch = createUploadBatch({
+            root: $('#library-upload-batch', root),
+            upload: file => uploadAsset({id: selectedShopId}, file),
+            isCurrent: () => isMounted() && editable && canEditShop(context),
+            canUpload: () => requireShopEdit(context),
+            onSaved: asset => {
+                if (!isMounted()) return;
+                const savedIndex = context.assets.findIndex(a => a.id === asset.id);
+                if (savedIndex < 0)
+                    context.assets.unshift(asset);
+                else
+                    context.assets[savedIndex] = asset;
+                assetRevision++;
+                draw();
+            },
+            onBusy: busy => { if (isMounted()) fileInput.disabled = busy || !canEditShop(context); },
+        });
+        fileInput.onchange = async () => {
+            const files = [...fileInput.files];
+            if (!files.length || fileInput.disabled || batch.busy || !isMounted()) return;
+            fileInput.value = '';
+            setError($('#library-error', root), '');
+            try { await batch.add(files); }
+            catch (error) { if (isMounted()) setError($('#library-error', root), error); }
+        };
+    }
     const poll = async () => { if (stopped)
         return; try {
-        if (context.assets.some(a => a.validationStatus === 'pending')) {
+        if (!batch?.busy && context.assets.some(a => a.validationStatus === 'pending')) {
+            const revision = assetRevision;
             const data = await shopApi({id: selectedShopId}, 'assets');
-            if (stopped || !root.isConnected || context.shop?.id !== selectedShopId) return;
-            context.assets = data.assets || [];
-            draw();
+            if (!isMounted()) return;
+            if (!batch?.busy && assetRevision === revision) {
+                context.assets = data.assets || [];
+                draw();
+            }
         }
     }
     catch { } if (!stopped)
         timer = setTimeout(poll, 8000); };
     timer = setTimeout(poll, 8000);
-    return () => { stopped = true; clearTimeout(timer); for (const video of $$('video', root)) video.pause(); };
+    return () => { stopped = true; clearTimeout(timer); batch?.dispose(); root.removeEventListener('click', onClick); if (fileInput) fileInput.onchange = null; for (const video of $$('video', root)) video.pause(); };
 }
 export async function renderImports(root, context) {
     const editable = canEditShop(context), selectedShopId = context.shop.id;

@@ -19,6 +19,8 @@ The seller onboarding directory is a read-only `GET /api/v2/shops/onboarding-dir
 
 Authentication: POST `/api/v2/auth/signup`, `/login`, `/logout`; GET `/api/v2/session`.
 
+In a batch upload, each file gets a separate server acknowledgement. A lost response can be retried with the same bytes in the same shop. The browser retains outstanding file handles only in the current view. The private asset list excludes unfinished storage reservations and includes saved videos awaiting validation. New gallery attachments require an explicit product save.
+
 A signed-in member's shop details include `shop.membershipRole`. A viewer can read saved shop data. Seller media uploads and Instagram import creation, cancellation and retry require an owner or editor of that specific shop. A viewer receives HTTP 403 (`shop_edit_forbidden`), and a removed membership receives HTTP 404. The operator's leased media and import processing uses its existing authorization.
 
 Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/readiness`, `/onboarding`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.

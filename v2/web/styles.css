@@ -70,3 +70,9 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
   .sf-collection-actions .sf-button, .sf-collection-actions .button { flex: 1 1 120px; }
   .sf-collection-actions [data-browse-all-pieces] { flex-basis: 100%; }
 }
+
+.upload-outcomes { list-style: none; margin: .5rem 0; padding: 0; }
+.upload-outcomes li { display: grid; gap: .2rem; padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.upload-outcomes strong { font-size: .86rem; }
+.upload-outcomes [data-upload-state="failed"] span, .upload-outcomes [data-upload-state="invalid"] span { color: #813345; }
+[data-retry-uploads] { min-height: 44px; }
