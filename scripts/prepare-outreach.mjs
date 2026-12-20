@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-/** Register an outreach prospect and prepare its catalogue. Never sends messages. */
+/** Register an outreach prospect and prepare its catalogue. Optionally send its ready draft to one named shop. */
 import { randomUUID, createHash } from 'node:crypto';
 import { mkdir, open, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadBridgeSettings, validateBridgeSettings } from './mac-tryon-bridge.mjs';
+import { sendCatalogueDM } from './lib/outreach-dm.mjs';
 import { profileHandle } from './lib/instagram.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -72,19 +73,21 @@ async function saveReceipt(root,origin,result){
   const fd=await open(temporary,'wx',0o600);try{await fd.writeFile(JSON.stringify({...result,recordedAt:new Date().toISOString()},null,2));await fd.sync();}finally{await fd.close();}await rename(temporary,target);
 }
 export async function main(argv=process.argv.slice(2),{root=process.cwd(),environment=process.env,log=console.log,fetch,wait=sleep,now=Date.now}={}){
-  let profile,mode='prepare',id,waiting=false,minutes=60,json=false,filename='.env.bridge';
+  let profile,mode='prepare',id,waiting=false,sendDM=false,minutes=60,json=false,filename='.env.bridge';
   for(let i=0;i<argv.length;i++){
     const arg=argv[i];
     if(arg==='--list')mode='list';
     else if(arg==='--status'&&argv[i+1]){mode='status';id=argv[++i];}
+    else if(arg==='--send-dm'){sendDM=true;waiting=true;}
     else if(arg==='--wait')waiting=true;
     else if(arg==='--wait-minutes'&&argv[i+1])minutes=Number(argv[++i]);
     else if(arg==='--json')json=true;
     else if(arg==='--config'&&argv[i+1])filename=argv[++i];
     else if(!arg.startsWith('--')&&!profile)profile=arg;
-    else throw new Error('Usage: npm run outreach:prepare -- @profile [--wait] [--json], or outreach:list / outreach:status -- PROSPECT_ID');
+    else throw new Error('Usage: npm run outreach:prepare -- @profile [--wait] [--send-dm] [--json], or outreach:list / outreach:status -- PROSPECT_ID');
   }
   if(!Number.isSafeInteger(minutes)||minutes<1||minutes>120)throw new Error('Wait between 1 and 120 minutes.');
+  if(sendDM && mode!=='prepare')throw new Error('Use --send-dm with a named Instagram profile.');
   if(mode==='prepare')normalizeOutreachProfile(profile);
   const settings=await loadBridgeSettings(root,filename,environment),config=validateBridgeSettings(settings),client=createOutreachClient({settings,fetch,wait});
   if(mode==='list'){const results=await client.list();log(JSON.stringify({prospects:results},null,2));return results;}
@@ -98,12 +101,18 @@ export async function main(argv=process.argv.slice(2),{root=process.cwd(),enviro
       await wait(10000);result=await client.status(result.prospect.id);await saveReceipt(root,config.origin,result);
     }
   }
+  if(sendDM){
+    if(result.prospect.status!=='ready')throw new Error('Catalogue is '+result.prospect.status+'. No DM was sent. Check the saved prospect before retrying.');
+    if(result.prospect.profileHandle!==normalizeOutreachProfile(profile).handle)throw new Error('Recipient mismatch.');
+    result.dmStatus=await sendCatalogueDM({root,result});
+  }
   if(json)log(JSON.stringify(result,null,2));
   else{
     log(`@${result.prospect.profileHandle}: ${result.prospect.status}. Prospect ${result.prospect.id}`);
     log(`Preview: ${result.previewUrl}`);
     log('Source: first 30 accessible posts in profile order, including pinned posts. Re-running reuses this prospect.');
-    if(result.outreachDraft)log(`\nDraft to send manually:\n${result.outreachDraft}`);
+    if(result.dmStatus)log('Instagram DM: '+result.dmStatus);
+    else if(result.outreachDraft)log(`\nDraft to send manually:\n${result.outreachDraft}`);
     else log('The demo is not ready to send yet. The Mac worker will process queued work; use outreach:status to check it.');
   }
   return result;

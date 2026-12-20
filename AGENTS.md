@@ -5,7 +5,7 @@ When the user authorizes outreach to a named Instagram seller, prepare that sell
 1. Run `npm run outreach:prepare -- @HANDLE --wait --json` from this repository. This registers or reuses the prospect and imports the first 30 accessible profile posts, including pinned posts. It does not rank engagement or identify bestsellers.
 2. If the status is still preparing, check the existing prospect with `outreach:status`. Do not start a second import or invent a finished link. A failed/interrupted account analysis must not be automatically resubmitted.
 3. Include the ready, read-only preview link in the authorized outreach draft. State that it is a sample and that selling details await seller confirmation.
-4. Send a message only when the user has authorized that recipient/channel. Preparing a prospect and generating draft text do not authorize sending. The preparation command itself never sends messages.
+4. Send a message only when the user has authorized that recipient/channel. Preparing a prospect and generating draft text do not authorize sending. Default preparation only creates a draft. Use the explicit --send-dm option solely for a named recipient whose outreach the user authorized.
 
 There is no per-shop studio approval for Instagram imports. Do not reintroduce an `INSTAGRAM_ALLOWED_SHOPS` gate. Authentication, shop ownership, bounded queues and account-capacity limits remain in force. Virtual try-on has its own separate configuration.
 

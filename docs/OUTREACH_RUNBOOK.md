@@ -8,7 +8,7 @@ Adding an Instagram seller to the outreach workflow creates or reuses a prospect
 npm run outreach:prepare -- @sellerhandle
 ```
 
-The command accepts an Instagram handle or complete HTTPS profile URL. It returns the prospect ID, current state and preview link. It never sends a message. While preparation is pending, do not present the link as a finished catalogue.
+The command accepts an Instagram handle or complete HTTPS profile URL. It returns the prospect ID, current state and preview link. The default prepares a draft for manual delivery. While preparation is pending, do not present the link as a finished catalogue.
 
 To wait for completion and receive a suggested message containing the ready link:
 
@@ -48,4 +48,10 @@ Seller sign-up and confirmation of commercial facts can happen after the outreac
 
 ## Trigger boundary
 
-This is the first step of our outreach workflow, not an Instagram DM watcher. Register a prospect with the preparation command whenever beginning authorized outreach. Messages sent manually outside the workflow cannot automatically trigger preparation. There is no recurring 20-minute monitor and no automatic message sending.
+This is the first step of our outreach workflow, not an Instagram DM watcher. Register a prospect with the preparation command whenever beginning authorized outreach. Messages sent manually outside the workflow cannot automatically trigger preparation. Sending requires the explicit option described below.
+
+## Send the ready draft to one named Instagram shop
+
+Run `npm run outreach:prepare -- @sellerhandle --send-dm` on the Mac. The option waits for a ready catalogue, opens the named shop from the existing InstagramMediaQueue browser session, verifies its handle against the conversation header and submits the generated catalogue message. The Instagram session must belong to the intended sending account and use the English messaging controls. An unavailable Message button, a changed header, an existing draft or a login challenge stops delivery.
+
+A private receipt under `workspace/outreach/dm/` prevents a repeat submission from this checkout. Preserve this directory across restarts. If submission is uncertain, inspect the conversation in Instagram. The command leaves the receipt in place rather than retrying a potentially delivered message. A submitted status means the web UI displayed the outgoing message; it does not confirm the seller received or read it. List, status and ordinary preparation continue to work without Instagram messaging.
