@@ -79,9 +79,16 @@ export async function handleStorefront(request,env,slug){
  const row=await publishedStorefrontRow(env,slug);if(!row)fail(404,'This shop has not been published yet.','shop_not_published');
  let snapshot;try{snapshot=JSON.parse(row.snapshot_json);}catch{fail(503,'This catalogue is temporarily unavailable.','invalid_publication');}
  // Readiness withdrawal is immediate even when an older publication references an asset.
- const ids=snapshotAssetIds(snapshot),ready=new Set((await all(env,"SELECT id FROM v2_assets WHERE validation_status='ready' AND id IN(SELECT value FROM json_each(?))",JSON.stringify(ids))).map(row=>row.id));
+ const ids=snapshotAssetIds(snapshot),files=await all(env,"SELECT a.* FROM v2_assets a JOIN v2_publication_assets p ON p.asset_id=a.id WHERE p.publication_id=? AND a.shop_id=? AND a.validation_status='ready' AND a.id IN(SELECT value FROM json_each(?))",row.publication_id,row.shop_id,JSON.stringify(ids)),assets=new Map(files.map(asset=>[asset.id,asset])),ready=new Set(assets.keys());
  for(const product of snapshot.products){product.measurements=measurementsView(product.measurements);product.media=product.media.filter(asset=>ready.has(asset.id));if(!product.media.some(asset=>asset.id===product.coverAssetId))product.coverAssetId=null;}
  for(const type of ['logo','hero'])if(snapshot.shop[type]&&!ready.has(snapshot.shop[type].id))snapshot.shop[type]=null;
- for(const collection of snapshot.collections)if(collection.cover&&!ready.has(collection.cover.id))collection.cover=null;
+ // Collection links come only from this publication, including on rollback. Never
+ // borrow unpublished product/status edits to decide which live edit can be shared.
+ const publishedProducts=new Set(snapshot.products.filter(product=>product.status==='active').map(product=>product.id));
+ snapshot.collections=snapshot.collections.map(collection=>{
+  const productIds=[...new Set((Array.isArray(collection.productIds)?collection.productIds:[]).filter(id=>publishedProducts.has(id)))];
+  const cover=collection.cover?.id===collection.coverAssetId?assets.get(collection.coverAssetId):null;
+  return{...collection,productIds,cover:cover?.kind==='photo'?assetView(cover):null,coverAssetId:cover?.kind==='photo'?cover.id:null};
+ }).filter(collection=>collection.productIds.length);
  return request.method==='HEAD'?new Response(null,{status:200,headers:{'cache-control':'no-store'}}):json({storefront:snapshot},200,{'etag':`"${row.content_hash}"`});
 }

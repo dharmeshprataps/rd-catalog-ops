@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {productUrl,shareProduct,copyProduct,restoreSampleLink,createProductNavigation} from '../web/sharing.mjs';
+import {productUrl,shareProduct,copyProduct,collectionUrl,copyCollection,shareCollection,shareableCollections,restoreSampleLink,createProductNavigation} from '../web/sharing.mjs';
 const origin='https://catalog.example',one='a1111111-1111-4111-8111-111111111111',two='b2222222-2222-4222-8222-222222222222',other='c3333333-3333-4333-8333-333333333333';
 
 test('product links are canonical item URLs and reject invalid path, identity and origin input',()=>{
@@ -68,4 +68,71 @@ test('retained product links resolve only against the live snapshot and preserve
   restoreSampleLink(snapshot,canonical.window);
   assert.equal(canonical.calls.replace,0);
  }
+});
+
+test('collection sharing produces a clean, stable link with native, clipboard and manual fallbacks', async () => {
+ const input = {slug:'my--shop', id:one, title:'Bridal edit'}, base = origin + '/seller/another?preview=private#draft';
+ const expected = origin + '/v2/s/my--shop?collection=' + one;
+ assert.equal(collectionUrl(input.slug, input.id, base), expected);
+ assert.throws(() => collectionUrl(input.slug, 'a-draft-title', base), TypeError);
+ assert.throws(() => collectionUrl('invalid/shop', one, base), TypeError);
+ let copied = '', shares = 0;
+ const navigator = {share:async payload => { shares++; assert.deepEqual(payload,{title:'Bridal edit',url:expected}); },clipboard:{writeText:async url => { copied=url; }}};
+ assert.equal((await shareCollection(input,{navigator,origin:base})).status,'shared');
+ assert.equal((await copyCollection(input,{navigator,origin:base})).status,'copied');
+ assert.equal(copied,expected); assert.equal(shares,1);
+ navigator.share=async()=>{throw Object.assign(Error('Cancelled'),{name:'AbortError'});};copied='';
+ assert.equal((await shareCollection(input,{navigator,origin:base})).status,'cancelled');assert.equal(copied,'');
+ assert.deepEqual(await shareCollection(input,{navigator:{},origin:base}),{status:'manual',url:expected});
+});
+
+test('opening and closing a dress preserves the selected collection through history and reload', () => {
+ const f=fakeWindow(origin+'/v2/s/my-shop?ref=dm#shop-products');
+ const changes=[],collectionChanges=[];
+ const options={window:f.window,productIds:[one,two],collectionIds:[other],collectionProducts:new Map([[other,[one]]]),
+  onChange:(id,info)=>changes.push({id,...info}),onCollectionChange:(id,info)=>collectionChanges.push({id,...info})};
+ const nav=createProductNavigation(options);
+ assert.equal(nav.selectCollection(other),true);
+ assert.equal(nav.selectCollection(other),true);
+ assert.equal(nav.open(two),false);
+ assert.equal(nav.open(one),true);
+ nav.close();assert.equal(nav.current(),null);
+ assert.equal(new URL(f.window.location.href).searchParams.get('collection'),other);
+ f.window.history.back();assert.deepEqual(collectionChanges.at(-1),{id:null,unavailable:false});
+ f.window.history.forward();assert.equal(collectionChanges.at(-1).id,other);
+ f.window.history.forward();assert.equal(nav.current(),one);
+ nav.dispose();
+ const reloaded=createProductNavigation(options);reloaded.close();
+ const url=new URL(f.window.location.href);assert.equal(url.searchParams.get('collection'),other);assert.equal(url.searchParams.get('ref'),'dm');assert.equal(url.hash,'#shop-products');
+ assert.equal(f.window.history.state.hostState,'preserved');assert.equal(reloaded.selectCollection(two),false);
+ reloaded.dispose();assert.equal(reloaded.selectCollection(null),false);
+});
+
+test('unknown collections and nonmember dresses require recovery before opening an unrelated item', () => {
+ for(const [rawCollection,expected,unknown] of [[one,null,true],['',null,true],[other,other,false]]){
+  const f=fakeWindow(origin+'/v2/s/my-shop?collection='+rawCollection+'&product='+two);
+  const events=[];
+  const nav=createProductNavigation({window:f.window,productIds:[one,two],collectionIds:[other],collectionProducts:new Map([[other,[one]]]),
+   onCollectionChange:(id,info)=>events.push(['collection',id,info.unavailable]),onChange:(id,info)=>events.push(['product',id,info.unavailable])});
+  assert.deepEqual(events,[['collection',expected,unknown],['product',null,true]]);
+  assert.equal(nav.open(two),false);assert.equal(nav.selectCollection(null),true);
+  assert.equal(new URL(f.window.location.href).search,'');assert.equal(nav.open(two),true);
+  nav.dispose();
+ }
+});
+
+test('share eligibility uses published product membership and the products section', () => {
+ const saved={id:other,name:'Bridal edit',productIds:[one]},draft={id:two,name:'Unpublished',productIds:[two]};
+ const snapshot={products:[{id:one,status:'active'},{id:two,status:'draft'}],collections:[saved,draft]};
+ assert.deepEqual(shareableCollections(snapshot),[saved]);
+ snapshot.theme={sections:[{id:'products',enabled:true},{id:'collections',enabled:false}]};
+ assert.deepEqual(shareableCollections(snapshot),[saved]);
+ snapshot.theme.sections[0].enabled=false;assert.deepEqual(shareableCollections(snapshot),[]);
+});
+
+test('a recognised collection without membership data cannot open an arbitrary dress', () => {
+ const f=fakeWindow(origin+'/v2/s/my-shop?collection='+one+'&product='+two);
+ const nav=createProductNavigation({window:f.window,productIds:[two],collectionIds:[one],onChange(){}});
+ assert.equal(nav.current(),null);assert.equal(nav.open(two),false);
+ nav.selectCollection(null);assert.equal(nav.open(two),true);nav.dispose();
 });

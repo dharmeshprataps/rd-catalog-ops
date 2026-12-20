@@ -1,7 +1,7 @@
 import { api, shopApi, uploadAsset } from './api.mjs';
 import { $, $$, escape, assetUrl, money, icon, mediaTile, emptyState, enableImageFallback, safeUrl, setError, toast, buttonBusy } from './dom.mjs';
 import { coverOf } from './storefront.mjs';
-import { shareProduct, showManualCopy } from './sharing.mjs';
+import { shareProduct, shareCollection, copyCollection, shareableCollections, showManualCopy } from './sharing.mjs';
 import { canEditShop, requireShopEdit, readOnlyNotice } from './permissions.mjs';
 import { MEASUREMENT_FIELDS, customerMeasurements, measurementEditor, readMeasurementEditor, inferredFitChecks, convertMeasurementValues } from './measurements.mjs';
 const PRODUCT_FIELDS = ['title', 'description', 'colour', 'fabric', 'work', 'availability'];
@@ -13,28 +13,31 @@ export async function renderCollection(root, context) {
     context.products = result.products || [];
     context.collections = collections.collections || [];
     let filter = 'all', query = '', disposed = false, sharingBusy = false, sharingRequest = null, sharingState = 'loading', liveShop = null, closeManualShare = null;
-    const liveProducts = new Map(), controller = new AbortController();
+    const liveProducts = new Map(), liveCollections = new Map(), controller = new AbortController();
+    const inShop = () => !disposed && root.isConnected && context.shop?.id === shop.id;
     const loadPublication = () => {
         if (sharingRequest)
             return sharingRequest;
         sharingRequest = (async () => {
             try {
                 const data = await api('/storefront/' + encodeURIComponent(shop.slug), { signal: controller.signal });
-                if (disposed)
-                    return;
+                if (!inShop()) return;
                 const snapshot = data.storefront;
-                if (snapshot?.shop?.id !== shop.id || !Array.isArray(snapshot.products))
+                if (snapshot?.shop?.id !== shop.id || snapshot.shop.slug !== shop.slug || !Array.isArray(snapshot.products))
                     throw Error('The published shop changed. Reload before sharing.');
                 liveProducts.clear();
                 for (const product of snapshot.products)
                     if (typeof product.id === 'string' && typeof product.title === 'string')
                         liveProducts.set(product.id, { id: product.id, title: product.title });
+                liveCollections.clear();
+                for (const c of shareableCollections(snapshot)) liveCollections.set(c.id, c);
                 liveShop = { slug: snapshot.shop.slug };
                 sharingState = 'ready';
             }
             catch (error) {
                 if (!disposed) {
                     liveProducts.clear();
+                    liveCollections.clear();
                     liveShop = null;
                     sharingState = error.status === 404 && error.code === 'shop_not_published' ? 'unpublished' : 'unavailable';
                 }
@@ -60,14 +63,29 @@ export async function renderCollection(root, context) {
     };
     root.innerHTML = `<div class="page-heading"><div><p class="eyebrow">YOUR COLLECTION</p><h1>A place for every piece.</h1><p class="page-description">Bring your products together. Make the details your own.</p></div>${editable ? `<button class="button primary" id="add-product">${icon('plus')} Add product</button>` : ''}</div>${editable ? '' : readOnlyNotice}<div class="collection-overview"><div><strong>${context.products.filter(p => p.status !== 'archived').length}</strong><span>pieces in your collection</span></div><div><strong>${context.products.filter(p => p.status === 'active').length}</strong><span>ready for your website</span></div><div><strong>${context.collections.length}</strong><span>curated collections</span></div><a class="quiet-link" href="#" id="collection-import-link">${editable ? 'Bring in your Instagram' : 'View saved Instagram content'} ${icon('chevron')}</a></div><div class="collection-toolbar"><div class="tabs" role="group" aria-label="Filter products">${[['all', 'All pieces'], ['draft', 'Drafts'], ['active', 'Ready'], ['archived', 'Archived']].map(([value, label]) => `<button data-filter="${value}" class="${value === 'all' ? 'selected' : ''}">${label}</button>`).join('')}</div><label class="search-field"><span class="visually-hidden">Search products</span><input type="search" id="product-search" placeholder="Find a piece"></label></div><p id="product-sharing-status" class="helper" role="status"></p><div id="collection-grid" class="product-grid"></div><section class="collections-panel panel"><div class="panel-heading"><div><p class="eyebrow">YOUR OWN EDITS</p><h2>Collections</h2><p class="muted">Bring related pieces together on your website.</p></div>${editable ? `<button class="button secondary small" id="add-collection">${icon('plus')} New collection</button>` : ''}</div><div id="collections-list" class="collections-list"></div></section>`;
     const draw = () => { const selected = context.products.filter(p => (filter === 'all' ? p.status !== 'archived' : p.status === filter) && (!query || [p.title, p.description, p.colour].join(' ').toLowerCase().includes(query))); const grid = $('#collection-grid', root); grid.innerHTML = selected.map(p => `<article class="product-card"><button type="button" class="product-card-image" ${editable ? 'data-edit-product' : 'data-view-product'}="${escape(p.id)}" aria-label="${editable ? 'Edit' : 'View'} ${escape(p.title)}">${mediaTile(coverOf(p))}<span class="product-status status-${escape(p.status)}">${statusLabel(p.status)}</span></button><div class="product-card-copy"><p class="product-card-type">${escape(p.colour || 'YOUR ORIGINAL CONTENT')}</p><h3><button ${editable ? 'data-edit-product' : 'data-view-product'}="${escape(p.id)}">${escape(p.title)}</button></h3><p>${p.priceOnRequest || p.priceMinor === null ? 'Price on request' : escape(money(p.priceMinor, p.currency))}</p><div class="product-card-foot"><span>${p.media?.filter(m => m.kind === 'photo').length || 0} photos · ${p.media?.filter(m => m.kind === 'video').length || 0} videos</span><button class="quiet-link" ${editable ? 'data-edit-product' : 'data-view-product'}="${escape(p.id)}">${editable ? 'Edit' : 'View details'} ${icon('chevron')}</button></div>${editable ? `<div class="product-card-foot"><button type="button" class="quiet-link" data-edit-measurements="${escape(p.id)}">Edit measurements</button></div>` : ''}<div class="product-card-foot">${sharingControl(p)}</div></div></article>`).join('') || emptyState(filter === 'all' ? 'Your first piece starts here.' : 'No pieces here yet.', filter === 'all' ? editable ? 'Upload a few original photos or bring in an Instagram post. You can add the details at your own pace.' : 'Saved products will appear here after an owner or editor adds them.' : 'Try another view or add a new product.', filter === 'all' && editable ? '<button class="button primary" id="empty-add-product">Add your first product</button>' : ''); enableImageFallback(grid); $('#empty-add-product', root)?.addEventListener('click', () => openProductEditor(null, context)); };
-    const drawCollections = () => { $('#collections-list', root).innerHTML = context.collections.map(c => `<${editable ? 'button' : 'div'} class="collection-row" ${editable ? `data-edit-collection="${escape(c.id)}"` : ''}><span class="collection-monogram">${escape(c.name.slice(0, 1).toUpperCase())}</span><span><strong>${escape(c.name)}</strong><small>${c.productIds?.length || 0} pieces</small></span>${editable ? icon('chevron') : ''}</${editable ? 'button' : 'div'}>`).join('') || '<p class="muted">Create your first collection when you have a few pieces ready.</p>'; };
-    draw();
-    drawCollections();
-    drawSharingStatus();
-    loadPublication().then(() => { if (!disposed) {
+    const drawCollections = () => {
+        const list = $('#collections-list', root);
+        // A seller may have removed the draft while its last publication is still live.
+        const rows = new Map(context.collections.map(collection => [collection.id, collection]));
+        for (const id of liveCollections.keys()) if (!rows.has(id)) rows.set(id, null);
+        list.innerHTML = [...rows].map(([id, draft]) => {
+            const live = liveCollections.get(id), collection = draft || live, edit = editable && draft;
+            const tag = edit ? 'button' : 'div', title = escape(collection.name);
+            const count = collection.productIds.length;
+            const label = draft ? `${count} ${count === 1 ? 'piece' : 'pieces'}` : 'On the live website';
+            const detail = live && draft && live.name !== draft.name ? ` · Live name: ${escape(live.name)}` : '';
+            const sharing = live ? `<div class="seller-collection-sharing"><button type="button" class="quiet-link" data-share-collection="${escape(id)}" aria-label="Share live collection ${escape(live.name)}"${sharingBusy ? ' disabled' : ''}>Share collection</button><button type="button" class="quiet-link" data-copy-collection="${escape(id)}" aria-label="Copy link to ${escape(live.name)}"${sharingBusy ? ' disabled' : ''}>Copy link</button></div>` : '';
+            return `<article class="seller-collection-item"><${tag} class="collection-row" ${edit ? `type="button" data-edit-collection="${escape(id)}"` : ''}><span class="collection-monogram">${escape(collection.name.slice(0, 1).toUpperCase())}</span><span><strong>${title}</strong><small>${label}${detail}</small></span>${edit ? icon('chevron') : ''}</${tag}>${sharing}</article>`;
+        }).join('') || '<p class="muted">No saved collections yet.</p>';
+        if (sharingState === 'unavailable') list.insertAdjacentHTML('beforeend', '<button type="button" class="quiet-link" data-check-product-sharing>Check live collections again</button>');
+    };
+    const drawSharing = () => {
         draw();
+        drawCollections();
         drawSharingStatus();
-    } });
+    };
+    drawSharing();
+    loadPublication().then(() => { if (inShop()) drawSharing(); });
     $('#add-product', root)?.addEventListener('click', () => openProductEditor(null, context));
     $('#add-collection', root)?.addEventListener('click', () => openCollectionEditor(null, context));
     $('#collection-import-link', root).onclick = e => { e.preventDefault(); context.navigate('imports'); };
@@ -81,54 +99,45 @@ export async function renderCollection(root, context) {
             if (sharingBusy)
                 return;
             await loadPublication();
-            if (!disposed) {
-                draw();
-                drawSharingStatus();
-            }
+            if (inShop()) drawSharing();
             return;
         }
-        const share = event.target.closest('[data-share-product]');
+        const share = event.target.closest('[data-share-product],[data-share-collection],[data-copy-collection]');
         if (share) {
-            if (sharingBusy)
-                return;
-            const id = share.dataset.shareProduct;
+            if (sharingBusy) return;
+            const collectionId = share.dataset.shareCollection || share.dataset.copyCollection;
+            const id = collectionId || share.dataset.shareProduct, kind = collectionId ? 'collection' : 'product';
             sharingBusy = true;
-            draw();
+            drawSharing();
             try {
-                // Check the current public snapshot again: draft status and a
-                // cached publication flag cannot establish public eligibility.
+                // Only the current public snapshot can supply the share title and identity.
                 await loadPublication();
-                if (disposed)
-                    return;
+                if (!inShop()) return;
                 if (sharingState === 'unavailable') {
-                    toast('We could not verify the live product. Try sharing again when the website is available.');
+                    toast(`Could not verify the live ${kind}. Try again when the website is available.`);
                     return;
                 }
-                const product = liveProducts.get(id);
-                if (!product || !liveShop) {
-                    toast('This product is not on your current website. Publish it from Website before sharing.');
+                const item = collectionId ? liveCollections.get(id) : liveProducts.get(id);
+                if (!item || !liveShop) {
+                    toast(`This ${kind} is unavailable on the current website.`);
                     return;
                 }
-                const result = await shareProduct({ slug: liveShop.slug, id: product.id, title: product.title });
-                if (disposed)
-                    return;
-                if (result.status === 'copied')
-                    toast('The live product link is copied.');
+                const title = collectionId ? item.name : item.title;
+                const send = share.dataset.copyCollection ? copyCollection : collectionId ? shareCollection : shareProduct;
+                const result = await send({slug: liveShop.slug, id, title});
+                if (!inShop()) return;
+                if (result.status === 'copied') toast(`The live ${kind} link is copied.`);
                 else if (result.status === 'manual') {
-                    closeManualShare?.({ restoreFocus: false });
-                    closeManualShare = showManualCopy({ title: product.title, url: result.url });
+                    closeManualShare?.({restoreFocus: false});
+                    closeManualShare = showManualCopy({title, url: result.url, kind});
                 }
             }
             catch {
-                if (!disposed)
-                    toast('This product could not be shared. Check the live website and try again.');
+                if (inShop()) toast(`This ${kind} could not be shared. Try again.`);
             }
             finally {
                 sharingBusy = false;
-                if (!disposed) {
-                    draw();
-                    drawSharingStatus();
-                }
+                if (inShop()) drawSharing();
             }
             return;
         }
@@ -323,14 +332,21 @@ catch (error) {
 finally {
     collectionBusy = false; buttonBusy(button, false);
 } }; $('#delete-collection', dialog)?.addEventListener('click', async () => { if (collectionBusy || !await requireShopEdit(context) || collectionBusy || !dialog.isConnected) return; if (!confirm('Remove this collection? Your products will stay saved.'))
-    return; try {
-    await shopApi(context.shop, 'collections/' + collection.id + '?expectedVersion=' + collection.version, { method: 'DELETE' });
-    close();
-    context.refresh();
-}
-catch (error) {
-    setError($('.form-error', form), error);
-} }); }
+    return;
+    collectionBusy = true;
+    const button = $('#delete-collection', dialog);
+    buttonBusy(button, true, 'Removing…');
+    try {
+        await shopApi(context.shop, 'collections/' + collection.id, {method:'DELETE', data:{expectedVersion:collection.version}});
+        close();
+        context.refresh();
+    } catch (error) {
+        setError($('.form-error', form), error);
+    } finally {
+        collectionBusy = false;
+        buttonBusy(button, false);
+    }
+}); }
 
 /** Saved draft facts for read-only collaborators; this dialog has no editor controls. */
 export function openProductDetails(product) {

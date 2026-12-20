@@ -54,3 +54,9 @@ For an unlinked post that has been explicitly corrected, creating another produc
 A shop address is 3–64 lowercase ASCII letters, digits and interior hyphens. Repeated interior hyphens are significant: `studio--rose` and `studio-rose` identify different addresses. Signup, shop creation and migration accept the same range as Settings. The shared rule also applies to seller routes, storefront routes, product sharing and the published sample redirect. Changing the displayed brand retains the saved address. The address itself stays fixed after first publication.
 
 A session requested for a specific address selects that exact assigned shop or returns `shop: null`. A session requested without an address keeps the account's default selection. Neither request changes memberships.
+
+## Published collection links
+
+`/v2/s/:shopAddress?collection=:collectionId` selects a collection by its stable ID in the current publication. Editing its title or slug preserves the link. Selection applies to product cards, featured pieces and Reels. A product opened within the edit retains its collection in browser history. Sharing an individual product or enquiring on WhatsApp still uses the canonical product URL.
+
+An eligible collection contains a published product and the published theme enables the Products section. A seller can hide the collection selector while continuing to share individual edits. A removed, disabled, foreign or empty collection leads to an unavailable notice. Browser Back and an explicit browse action can return to the catalogue. Private preview uses local filters.

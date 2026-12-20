@@ -102,7 +102,7 @@ export async function handleMedia(request,env,assetId,user=null){
  if(!['GET','HEAD'].includes(request.method))fail(405,'Use GET to read media.','method_not_allowed');
  const row=await first(env,"SELECT * FROM v2_assets WHERE id=? AND validation_status='ready'",assetId);if(!row)fail(404,'Image or video unavailable.','media_not_found');
  let authorised=false;if(user){try{await requireMembership(env,user.id,row.shop_id);authorised=true;}catch{/* Public visibility is checked independently of account identity. */}}
- if(!authorised)authorised=Boolean(await first(env,'SELECT a.asset_id FROM v2_publication_assets a JOIN v2_publications p ON p.id=a.publication_id JOIN v2_shops s ON s.published_revision_id=p.id WHERE a.asset_id=? LIMIT 1',assetId));
+ if(!authorised)authorised=Boolean(await first(env,'SELECT a.asset_id FROM v2_publication_assets a JOIN v2_publications p ON p.id=a.publication_id JOIN v2_shops s ON s.published_revision_id=p.id AND p.shop_id=s.id WHERE a.asset_id=? AND s.id=? LIMIT 1',assetId,row.shop_id));
  if(!authorised)fail(404,'Image or video unavailable.','media_not_found');
  const headers={'content-type':row.mime_type,'cache-control':'private, no-store','x-content-type-options':'nosniff','accept-ranges':'bytes','etag':`"${row.sha256}"`};
  const range=byteRange(request.headers.get('range'),row.byte_size);if(range===false)return new Response(null,{status:416,headers:{...headers,'content-range':`bytes */${row.byte_size}`}});

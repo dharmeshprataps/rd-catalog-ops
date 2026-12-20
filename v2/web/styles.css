@@ -50,3 +50,23 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 .source-correction-dialog [hidden] { display: none; }
 .source-correction-dialog .dialog-body { overflow-wrap: anywhere; }
 .source-correction-dialog select { font-size: 16px; }
+
+.seller-collection-item { min-width: 0; }
+.seller-collection-item .collection-row { width: 100%; }
+.seller-collection-sharing { display: flex; flex-wrap: wrap; column-gap: 1rem; padding-inline: .8rem; }
+.seller-collection-sharing button { min-height: 44px; }
+/* A shared collection stays scoped across product dialogs and browser history. */
+.storefront [hidden] { display: none; }
+.sf-collection-context { padding-top: 38px; padding-bottom: 25px; border-bottom: 1px solid color-mix(in srgb, var(--sf-ink) 12%, transparent); }
+.sf-collection-context h1, .sf-collection-unavailable h1 { font-size: clamp(32px, 5vw, 54px); max-width: 900px; overflow-wrap: anywhere; }
+.sf-collection-count, .sf-collection-unavailable p { font-size: 13px; opacity: .75; }
+.sf-collection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.sf-collection-actions .button { border-radius: 2px; min-height: 44px; }
+.sf-collection-actions .quiet-link { font-size: 12px; }
+.sf-collection-list button { min-height: 44px; overflow-wrap: anywhere; max-width: 100%; text-align: left; }
+@container storefront (max-width: 650px) {
+  .sf-collection-context { padding-top: 27px; padding-bottom: 24px; }
+  .sf-collection-actions { gap: 9px; }
+  .sf-collection-actions .sf-button, .sf-collection-actions .button { flex: 1 1 120px; }
+  .sf-collection-actions [data-browse-all-pieces] { flex-basis: 100%; }
+}
