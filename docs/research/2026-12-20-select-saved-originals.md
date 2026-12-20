@@ -1,0 +1,13 @@
+# Assemble a dress from saved originals
+
+On 20 December 2026 the approved local Firecrawl service retrieved both official Shopify Help Center pages below. Each returned HTTP 200 with the relevant merchant instructions.
+
+Shopify's product editor offers a picker for existing media. A merchant can rearrange a product's media and choose the main image, including after the files have already been uploaded. Removing a file from one product can retain its use elsewhere. This supports three separate choices in our editor: which saved originals belong to this dress, their gallery order, and which photo represents the dress on a catalogue card. [Shopify product media](https://help.shopify.com/en/manual/products/product-media/add-media)
+
+For issue #17, test with a full-length photo, a blouse detail and a video already in the shop's Media library. Select them in an order different from upload time, open one unsaved dress and review the gallery and cover. Cancelling should leave the library intact and the product count unchanged. Saving should reference the same asset IDs. The Shopify documentation verifies an existing-media picker in its product editor. Starting the draft directly from a multi-selection in our Media library is our own design; the reduction in time to first product remains unmeasured.
+
+## Onboarding opportunity: find originals that still need a product
+
+Shopify documents a file-library filter by where a file is referenced. In this project's seller library, `renderMedia` in `v2/web/workspace.mjs` currently filters by photo or video and displays validation state. The `GET assets` route in `v2/server/catalog.mjs` returns file metadata via `assetView`; it does not tell the seller which current product galleries use each file. [Shopify Files filters](https://help.shopify.com/en/manual/shopify-admin/productivity-tools/file-uploads)
+
+A seller onboarding thirty dresses over several sessions can see every saved original on return, but cannot use the library to find which photos still need filing. A candidate follow-up is a “No current product” filter with a count and a link to the associated dress or dresses for media already filed. Derive the count from the selected shop's saved, non-archived product associations. A file used solely as a logo, in a historical publication or by an archived dress needs careful labeling: the filter describes current product galleries only. Acceptance should cover one photo in two dresses, an unsaved draft cancellation, saving a draft, archiving/restoring a dress and a different shop. The operational hypothesis is fewer duplicate drafts and fewer overlooked views in a multi-session setup.
