@@ -1,4 +1,5 @@
 /** Cloud-owned intake stages. Workers receive leases; local caches own no state. */
+import {dressActivity} from './dress-activity.mjs';
 import {Buffer} from 'node:buffer';
 import {fail,json,readJson,strictObject,textField,first,all,run,uuid,sha256,nowIso,validId,parseCookie} from './core.mjs';
 import {requireMembership,requireShopEditor,SHOP_EDITOR_EXISTS,resolveUser,createInvitation} from './auth.mjs';
@@ -208,10 +209,10 @@ async function uploadSourceAsset(request,env,jobId){
  const result=await env.DB.batch([env.DB.prepare(`INSERT INTO v2_source_assets(source_id,asset_id,position) SELECT ?,?,? WHERE ${LIVE} ON CONFLICT(source_id,asset_id) DO UPDATE SET position=v2_source_assets.position`).bind(source.id,asset.id,Number.MAX_SAFE_INTEGER,...liveArgs(job)),env.DB.prepare(`INSERT INTO v2_job_stages(id,job_id,stage_key,source_id,stage,status,output_json,attempt_count,updated_at) SELECT ?,?,?,?,'asset_attestation','complete',?,1,? WHERE ${LIVE} ON CONFLICT(job_id,stage_key) DO UPDATE SET output_json=excluded.output_json,updated_at=excluded.updated_at`).bind(uuid(),job.id,'asset:'+source.id+':'+asset.id,source.id,JSON.stringify({assetId:asset.id,sha256:digest,provenance,parentAssetId:parentId,frameTimestampMs:f.has('frameTimestampMs')?Number(f.get('frameTimestampMs')):null,quality}),nowIso(),...liveArgs(job))]);if(changed(result[0])!==1)fail(409,'This source lease expired.','lease_expired');await renew(env,job);return json({asset:assetView(await first(env,'SELECT * FROM v2_assets WHERE id=?',asset.id))},201);
 
 }
-export async function insights(env,shopId){
- const totals=await all(env,'SELECT type,COUNT(*) AS count FROM v2_metric_events WHERE shop_id=? AND created_at>=? GROUP BY type',shopId,new Date(Date.now()-30*86400000).toISOString()),map=Object.fromEntries(totals.map(r=>[r.type,r.count]));
+export async function insights(env,shopId,accountId){
+ const activity=await dressActivity(env,shopId,accountId);
  const rows=await all(env,'SELECT status,COUNT(*) AS count FROM v2_products WHERE shop_id=? GROUP BY status',shopId),status=Object.fromEntries(rows.map(r=>[r.status,r.count]));
- return{summary:{visits:map.page_view||0,productOpens:map.product_view||0,reelPlays:map.reel_play||0,whatsappTaps:map.whatsapp_click||0},health:{drafts:status.draft||0,active:status.active||0,missingImages:(await first(env,'SELECT COUNT(*) AS count FROM v2_products WHERE shop_id=? AND cover_asset_id IS NULL',shopId)).count,processingMedia:(await first(env,"SELECT COUNT(*) AS count FROM v2_assets WHERE shop_id=? AND validation_status IN ('pending','uploading')",shopId)).count},imports:await workerStatus(env)};
+ return{...activity,health:{drafts:status.draft||0,active:status.active||0,missingImages:(await first(env,'SELECT COUNT(*) AS count FROM v2_products WHERE shop_id=? AND cover_asset_id IS NULL',shopId)).count,processingMedia:(await first(env,"SELECT COUNT(*) AS count FROM v2_assets WHERE shop_id=? AND validation_status IN ('pending','uploading')",shopId)).count},imports:await workerStatus(env)};
 }
 export async function recordMetric(request,env,slug){
  const d=strictObject(await readJson(request,4096),['type','productId']);if(!['page_view','product_view','reel_play','whatsapp_click'].includes(d.type))fail(400,'Unsupported event.','invalid_event');

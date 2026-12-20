@@ -272,3 +272,12 @@ dialog{padding:0;border:1px solid var(--line);background:var(--paper);color:var(
 .publication-change-lists summary { padding: .7rem 0; font-weight: 600; cursor: pointer; }
 .publication-change-lists ul { margin: 0; padding-left: 1.5rem; }
 .publication-change-lists li { margin-bottom: .35rem; }
+
+#dress-insights {border-top:1px solid var(--line);padding-top:1rem}
+#dress-insights h3 {margin:0}
+#dress-insights ol {list-style:none;margin:0;padding:0}
+#dress-insights li {padding:1rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#dress-insights li>.helper {display:block;margin:.25rem 0}
+#dress-insights dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem;margin:.6rem 0 0}
+#dress-insights dt {font-size:.875rem;color:var(--muted)}
+#dress-insights dd {margin:.25rem 0 0;font-size:1.125rem;font-variant-numeric:tabular-nums}

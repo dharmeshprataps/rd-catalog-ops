@@ -38,7 +38,7 @@ export async function handleV2(request,env={}){
   const match=/^shops\/([^/]+)(?:\/(.*))?$/.exec(path);if(!match)fail(404,'This catalogue action is unavailable.','not_found');
   const shopId=match[1],tail=match[2]||'';await requireMembership(env,user.id,shopId);
   if(tail==='onboarding'){if(request.method!=='GET')fail(405,'Use GET to read your setup overview.','method_not_allowed');return json({onboarding:await readOnboarding(env,user,shopId)});}
-  if(tail==='insights'&&request.method==='GET')return json(await insights(env,shopId));
+  if(tail==='insights'&&request.method==='GET')return json(await insights(env,shopId,user.id));
   const source=/^sources\/([^/]+)\/(product|attach|correct|photo)$/.exec(tail);
   if(source&&request.method==='POST'){
    const handler={product:productFromSource,attach:attachSourceToProduct,correct:correctSourceProduct,photo:supplySourcePhoto}[source[2]];

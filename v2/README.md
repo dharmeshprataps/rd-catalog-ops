@@ -23,6 +23,7 @@ The rebuilt application turns seller photos, videos and accessible Instagram pos
 - In **Collection → Collections**, use **Share collection** or **Copy link** to send the current published edit. The link opens that edit on the shopper’s phone and survives a published rename.
 - Exact-product sharing: seller cards share the currently published product, while customer details offer Share product and Copy link. Native sharing falls back to clipboard or a selectable link. Product URLs survive refresh and browser Back/Forward; private preview does not expose sharing controls.
 - Basic seller insights for the last 30 days: visits, product opens, Reel plays and WhatsApp taps, plus catalogue/import health. A WhatsApp tap measures contact intent, not a sent message or sale.
+- In **Shop settings → Website insights → Dress activity**, see up to five dresses with recorded activity in the same 30 days. Dresses are ranked first by WhatsApp taps, then product opens. Each row also shows recorded Reel plays. Previously published dresses can appear, including after the seller archives them. WhatsApp taps measure attempts to open the chat.
 - An outbound Mac worker for accessible Instagram source collection and complete video validation. Saved sources survive interrupted collection and remain available for review.
 
 ## Prateek & Chander sample handover
