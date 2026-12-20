@@ -11,5 +11,5 @@ try {
     }
 }
 catch (error) {
-    app.innerHTML = `<main id="main" class="initial-state"><h1>We couldn’t open this page.</h1><p>${escape(error.message)}</p><a class="button primary" href="${location.pathname.startsWith('/v2/s/') ? '/v2' : '/v2/seller'}">Try again</a></main>`;
+    app.innerHTML = `<main id="main" class="initial-state"><h1>We couldn’t open this page.</h1><p>${escape(error.message)}</p><a class="button primary" href="${location.pathname.startsWith('/v2/s/') ? escape(location.pathname) : '/v2/seller'}">Try again</a></main>`;
 }

@@ -139,7 +139,7 @@ function card(product, index) {
   if (description) body.append(node('p', 'product-note', description));
   const foot = node('div', 'product-foot');
   foot.append(node('span', 'price', priceFor(product)));
-  const details = node('button', 'text-button', 'Explore the look ↗');
+  const details = node('button', 'text-button', 'View the details');
   details.type = 'button';
   details.setAttribute('aria-label', `Explore ${text(product.title) || 'this look'}`);
   foot.append(details);
@@ -958,8 +958,8 @@ async function init() {
     if (requestedPreview) {
       document.querySelectorAll('.seller-signin').forEach(link => { link.hidden = true; });
       $('#preview-label').textContent = 'CATALOGUE PREVIEW';
-      $('#hero-title').textContent = 'Preparing a collection preview';
-      $('#hero-description').textContent = 'Checking the prepared collection. Product information has not been confirmed by the seller.';
+      $('#hero-title').textContent = 'Opening the collection';
+      $('#hero-description').textContent = 'Loading the photographs and films.';
     }
     if (!validStorefrontRoute) throw new Error('Unknown storefront route');
     const endpoint = isPreview ? `/api/storefront/v1/previews/${previewToken}` : isStore ? `/api/storefront/v1/shops/${encodeURIComponent(shopSlug)}` : '/api/storefront/v1/demo';
@@ -972,61 +972,53 @@ async function init() {
     const sellerName = text(seller.name);
     const handle = text(seller.instagramHandle);
     $('#seller-handle').textContent = handle ? (handle.startsWith('@') ? handle : `@${handle}`) : sellerName || 'THE COLLECTION';
-    if (sellerName) document.title = `${sellerName} — ${isStore ? 'Shop the collection' : 'Collection preview'} · rd.ai studio`;
+    const storeName = sellerName || 'The collection';
+    document.body.classList.add('seller-catalogue');
+    document.title = `${storeName} — The collection`;
+    document.querySelectorAll('.brand').forEach(brand => {
+      brand.textContent = storeName;
+      brand.href = isStore ? `/s/${encodeURIComponent(shopSlug)}` : isPreview ? location.pathname : '/';
+      brand.setAttribute('aria-label', `${storeName} collection home`);
+    });
+    $('#seller-handle').hidden = !/^[A-Za-z0-9._]{1,30}$/.test(handle.replace(/^@/, ''));
+    if (!$('#seller-handle').hidden) $('#seller-handle').href = `https://www.instagram.com/${encodeURIComponent(handle.replace(/^@/, ''))}/`;
+    $('#hero-eyebrow').textContent = storeName.toUpperCase();
+    $('#hero-title').replaceChildren(document.createTextNode('For every'), node('br'), node('em', '', 'beautiful occasion.'));
+    $('#hero-description').textContent = 'Discover the colours, the craftsmanship and the details. Explore every look through original photographs and films.';
+    $('#hero-image-label').textContent = 'THE OCCASION EDIT';
+    $('#preview-label').textContent = 'THE COLLECTION';
+    $('#footer-description').textContent = 'Discover the details. Find your next look.';
+    $('#footer-label').textContent = handle ? `@${handle.replace(/^@/, '')}` : 'THE COLLECTION';
+    document.querySelector('meta[name="description"]').content = `Explore ${storeName}’s collection through original photographs and films.`;
     if (isStore) {
       document.body.classList.add('storefront');
-      const storeName = sellerName || 'The store';
-      document.querySelectorAll('.brand').forEach(brand => {
-        brand.replaceChildren(document.createTextNode(storeName), node('small', '', 'SHOP'));
-        brand.href = `/s/${encodeURIComponent(shopSlug)}`;
-        brand.setAttribute('aria-label', `${storeName} storefront home`);
-      });
       $('#preview-label').textContent = 'SHOP THE COLLECTION';
-      $('#hero-eyebrow').textContent = 'DIRECT FROM THE STORE';
       $('#hero-title').replaceChildren(document.createTextNode(storeName), node('br'), node('em', '', 'The collection.'));
       $('#hero-description').textContent = text(seller.description) || 'Explore the collection, see the details, and enquire directly with the store.';
       $('#hero-image-label').textContent = 'THE COLLECTION';
       $('#hero-product-count + span').textContent = 'Photos & reels from the store';
-      $('#preview-note-heading').textContent = 'A direct line to the store';
-      $('#catalogue-notice').textContent = 'Product information is published by the store. Missing details are marked “Ask the seller”. Confirm sizing, included pieces, prices and current availability before ordering.';
-      $('#preview-extra').textContent = 'Use WhatsApp to enquire about a look. AI try-on is available only when this store’s connected service is enabled; it starts only with your photo, consent and a button press.';
-      $('#footer-description').textContent = storeName;
-      $('#footer-label').textContent = 'Powered by rd.ai studio';
-      $('#dialog-disclaimer').textContent = 'Confirm the price, fabric, colour, fit, included pieces and availability directly with the store. AI try-on previews do not guarantee fit or exact garment details.';
+      $('#dialog-disclaimer').textContent = 'Ask us about sizing, included pieces and current availability.';
       document.querySelector('meta[name="description"]').content = `Explore ${storeName}’s collection and enquire directly with the store.`;
       $('#store-contact').replaceChildren(contactContent());
       $('#store-contact').hidden = false;
     } else if (isPreview) {
       const sourceOnly = products.length > 0 && products.every(product => product.design?.category === 'Instagram source');
       document.body.classList.add('prospect-preview');
-      document.querySelectorAll('.brand').forEach(brand => { brand.href = location.pathname; });
-      const profileName = handle ? `@${handle.replace(/^@/, '')}` : sellerName || 'this collection';
-      $('#hero-eyebrow').textContent = 'A PREPARED CATALOGUE DEMONSTRATION';
-      $('#hero-title').replaceChildren(document.createTextNode(profileName), node('br'), node('em', '', products.length ? 'The collection preview.' : 'Your preview is not ready yet.'));
-      if (sourceOnly) $('#hero-title').replaceChildren(document.createTextNode(profileName), node('br'), node('em', '', 'Saved Instagram content.'));
-      $('#hero-description').textContent = text(seller.description) || 'A read-only demonstration prepared from accessible Instagram posts. Product details have not been confirmed by the seller.';
+      if (!products.length) $('#hero-title').textContent = 'The collection is on its way.';
+      if (sourceOnly) $('#hero-title').replaceChildren(document.createTextNode(storeName), node('br'), node('em', '', 'In photographs & films.'));
       $('#hero-image-label').textContent = 'ORIGINAL SOURCE IMAGERY';
       $('#hero-product-count + span').textContent = 'Source photos and Reel references';
       $('.hero-link').textContent = 'Explore the collection';
-      $('#preview-note-heading').textContent = 'An independent catalogue demonstration';
-      $('#catalogue-notice').textContent = 'Prepared from accessible Instagram content for a product demonstration. This is not an official seller storefront or an endorsement. Price, sizes, fabric, work and availability remain unconfirmed.';
-      if (sourceOnly) $('#catalogue-notice').textContent = 'These are original posts saved in the database. They have not finished being grouped into products. A post can contain multiple outfits; open its original Instagram link for context.';
-      $('#preview-extra').textContent = 'The initial collection uses up to 30 accessible posts in profile order, including pinned posts. It is not ranked by engagement. Contacts and try-on are not connected to this demonstration.';
-      $('#footer-description').textContent = `A prepared catalogue preview for ${profileName}`;
-      $('#footer-label').textContent = 'Independent demonstration by rd.ai studio';
       $('#dialog-disclaimer').textContent = 'These are visual observations from source imagery. Price, sizes, fabric, work, availability and included pieces have not been confirmed by the seller.';
-      document.querySelector('meta[name="description"]').content = `An independent read-only catalogue demonstration for ${profileName}.`;
       if (!products.length) {
         document.body.classList.add('preview-pending');
         $('#hero-image').parentElement.hidden = true;
         const refresh = node('button', 'button button-outline', 'Refresh preview');
         refresh.type = 'button';
         refresh.addEventListener('click', () => location.reload());
-        $('#preview-extra').after(refresh);
+        $('.hero-copy').append(refresh);
         $('#hero-product-count').textContent = 'No products ready to show';
       }
-    } else {
-      $('#catalogue-notice').textContent = 'This is a read-only sample, not a seller-confirmed catalogue. Prices, availability and garment details need seller confirmation. AI observations may be incomplete or inaccurate.';
     }
     const sourceOnly = isPreview && products.length > 0 && products.every(product => product.design?.category === 'Instagram source');
     if (!isPreview || products.length) $('#hero-product-count').textContent = `${products.length} ${sourceOnly ? 'source posts' : products.length === 1 ? 'look' : 'looks'} · ${products.reduce((count, product) => count + reelsFor(product).length, 0)} reel references`;
@@ -1056,9 +1048,6 @@ async function init() {
     if (isStore || requestedPreview) {
       $('#hero-title').textContent = requestedPreview ? 'Preview unavailable' : 'Store unavailable';
       $('#hero-description').textContent = requestedPreview ? 'This preview link may be invalid, expired or no longer available.' : 'This store may not be published yet, or the link may have changed.';
-      $('#preview-note-heading').textContent = requestedPreview ? 'This preview could not be opened' : 'This store could not be opened';
-      $('#catalogue-notice').textContent = requestedPreview ? 'Check the preview link or ask for an updated one.' : 'Check the store link or try again later.';
-      $('#preview-extra').hidden = true;
       $('#load-error p').textContent = 'Check the store link or refresh the page to try again.';
     }
     $('#load-error').hidden = false;

@@ -6,6 +6,7 @@ import { renderWebsite } from './website.mjs';
 import { renderStorefront } from './storefront.mjs';
 const NAV = [['collection', 'Collection'], ['media', 'Media'], ['website', 'Website'], ['imports', 'Imports'], ['settings', 'Settings']];
 export async function startSeller(root) {
+    document.title = 'rd.ai studio · Seller workspace';
     let session = null, shop = null, view = 'collection', dirty = false, cleanup = null, epoch = 0, authBusy = false, pendingToken = '', queuedToken = '', mode = 'login';
     const routeSlug = () => location.pathname.match(/^\/v2\/seller\/([^/]+)\/?$/)?.[1] || '';
     const fragmentToken = () => { const token = new URLSearchParams(location.hash.slice(1)).get('invite'); return /^[a-f0-9]{64}$/.test(token || '') ? token : ''; };

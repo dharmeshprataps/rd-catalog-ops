@@ -24,6 +24,9 @@ try {
   const marker=JSON.parse(await readFile(path.join(sample,'.preview-build.json'),'utf8'));
   if(!JSON.stringify(marker).includes('prateekandchander-pipeline-proof-2026-11-14'))throw new Error('Unexpected sample export');
   catalogue=JSON.parse(await readFile(path.join(sample,'catalogue.json'),'utf8'));
+  // User-requested display name for this retained sample. Other shop brands
+  // continue to come from their own backend records, never from the renderer.
+  if (String(catalogue.seller?.handle||'').replace(/^@/,'').toLowerCase()==='prateekandchander') catalogue.seller.name='Prateek & Chander';
 } catch(error) { if(error.code!=='ENOENT')throw error; }
 await rm(path.join(publicRoot,'catalogue.json'),{force:true});
 await writeFile(path.join(hosted,'server/demo-catalogue.mjs'),`// Optional backend demonstration fixture, never a live shop.\nexport const demoCatalogue = ${JSON.stringify(catalogue).replaceAll('<','\\u003c')};\n`);
