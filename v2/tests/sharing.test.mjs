@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {productUrl,shareProduct,copyProduct,createProductNavigation} from '../web/sharing.mjs';
+const origin='https://catalog.example',one='a1111111-1111-4111-8111-111111111111',two='b2222222-2222-4222-8222-222222222222',other='c3333333-3333-4333-8333-333333333333';
+
+test('product links are canonical item URLs and reject invalid path, identity and origin input',()=>{
+ assert.equal(productUrl('my-shop',one,origin+'/seller?private=yes'),`${origin}/v2/s/my-shop?product=${one}`);
+ for(const slug of ['../other','my-shop?preview=true','/other','https://elsewhere.example','UPPERCASE','ab',''])assert.throws(()=>productUrl(slug,one,origin),TypeError);
+ for(const id of ['not-a-product',one+'?private=true','../draft',null])assert.throws(()=>productUrl('my-shop',id,origin),TypeError);
+ for(const base of ['javascript:alert(1)','file:///tmp/private','https://user:password@catalog.example'])assert.throws(()=>productUrl('my-shop',one,base),TypeError);
+});
+
+test('native sharing uses the published payload and user cancellation never copies as a side effect',async()=>{
+ const sent=[],copied=[],input={slug:'my-shop',id:one,title:'Public dress'},navigator={share:async payload=>sent.push(payload),clipboard:{writeText:async value=>copied.push(value)}};
+ assert.deepEqual(await shareProduct(input,{navigator,origin}),{status:'shared',url:productUrl('my-shop',one,origin)});assert.deepEqual(sent,[{title:'Public dress',url:productUrl('my-shop',one,origin)}]);assert.deepEqual(copied,[]);
+ navigator.share=async()=>{throw Object.assign(Error('Cancelled'),{name:'AbortError'});};assert.equal((await shareProduct(input,{navigator,origin})).status,'cancelled');assert.deepEqual(copied,[]);
+});
+
+test('share failure falls back to a successful copy; denied or absent clipboard requires manual selection',async()=>{
+ const copied=[],input={slug:'my-shop',id:one,title:'Public dress'},navigator={share:async()=>{throw Object.assign(Error('No activation'),{name:'NotAllowedError'});},clipboard:{writeText:async value=>copied.push(value)}};
+ assert.equal((await shareProduct(input,{navigator,origin})).status,'copied');assert.deepEqual(copied,[productUrl('my-shop',one,origin)]);
+ navigator.clipboard.writeText=async()=>{throw Error('Clipboard denied');};assert.equal((await shareProduct(input,{navigator,origin})).status,'manual');assert.equal((await copyProduct(input,{navigator,origin})).status,'manual');assert.equal((await copyProduct(input,{navigator:{},origin})).status,'manual');
+ let shared=false;assert.equal((await copyProduct(input,{navigator:{share(){shared=true;},clipboard:{writeText:async()=>{}}},origin})).status,'copied');assert.equal(shared,false);
+});
+
+function fakeWindow(href,state={hostState:'preserved'}){
+ const target=new EventTarget(),location={href},entries=[{url:href,state}],calls={push:0,replace:0,back:0};let index=0;
+ function set(entry){location.href=entry.url;}
+ const history={get state(){return entries[index].state;},pushState(value,unused,url){entries.splice(index+1);entries.push({url:new URL(url,location.href).href,state:value});index++;calls.push++;set(entries[index]);},replaceState(value,unused,url){entries[index]={url:new URL(url,location.href).href,state:value};calls.replace++;set(entries[index]);},back(){calls.back++;if(index>0){index--;set(entries[index]);target.dispatchEvent(new Event('popstate'));}},forward(){if(index+1<entries.length){index++;set(entries[index]);target.dispatchEvent(new Event('popstate'));}}};
+ return{window:{location,history,addEventListener:target.addEventListener.bind(target),removeEventListener:target.removeEventListener.bind(target)},calls,entries};
+}
+
+test('opening products, Back and Forward keep one modal history entry and preserve unrelated URL/state',()=>{
+ const f=fakeWindow(origin+'/v2/s/my-shop?ref=campaign#shop-products'),changes=[],nav=createProductNavigation({productIds:[one,two],window:f.window,onChange:(id,info)=>changes.push({id,...info})});
+ assert.equal(nav.open(one),true);assert.equal(f.calls.push,1);assert.equal(new URL(f.window.location.href).searchParams.get('product'),one);assert.equal(f.window.history.state.hostState,'preserved');nav.open(one);assert.equal(f.calls.push,1);
+ nav.open(two);assert.equal(f.calls.push,1);assert.equal(new URL(f.window.location.href).searchParams.get('product'),two);nav.close();assert.equal(nav.current(),null);assert.equal(f.calls.back,1);assert.equal(new URL(f.window.location.href).searchParams.get('ref'),'campaign');assert.equal(new URL(f.window.location.href).hash,'#shop-products');f.window.history.forward();assert.equal(nav.current(),two);assert.equal(changes.at(-1).id,two);nav.dispose();
+});
+
+test('closing a directly opened or reloaded product replaces only the item parameter and stays in the shop',()=>{
+ const f=fakeWindow(origin+`/v2/s/my-shop?product=${one}&ref=direct#details`),changes=[],nav=createProductNavigation({productIds:[one],window:f.window,onChange:id=>changes.push(id)});assert.equal(nav.current(),one);nav.close();assert.equal(f.calls.back,0);assert.equal(f.calls.replace,1);assert.equal(f.window.location.href,origin+'/v2/s/my-shop?ref=direct#details');assert.deepEqual(changes,[one,null]);nav.dispose();
+});
+
+test('unknown item links expose only unavailable state and disposed controllers cannot reopen or navigate',()=>{
+ const f=fakeWindow(origin+`/v2/s/my-shop?product=${other}`),changes=[],nav=createProductNavigation({productIds:[one,two],window:f.window,onChange:(id,info)=>changes.push({id,...info})});assert.deepEqual(changes,[{id:null,unavailable:true}]);assert.equal(nav.open(other),false);assert.equal(f.calls.push,0);nav.close();assert.deepEqual(changes.at(-1),{id:null,unavailable:false});nav.open(one);const before=changes.length;nav.dispose();f.window.history.back();assert.equal(changes.length,before);assert.equal(nav.open(two),false);const url=f.window.location.href;nav.close();assert.equal(f.window.location.href,url);
+});

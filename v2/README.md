@@ -9,6 +9,7 @@ The rebuilt application turns seller photos, videos and accessible Instagram pos
 - Photo and MP4 uploads to private storage, with byte validation, content hashes and provenance. Products, branding and collections can use only assets belonging to their shop.
 - Appearance settings saved in the backend: three layouts, four palettes, serif/sans typography, image fit and shape, grid density, logo/hero, headline, featured products and section visibility/order. Configuration cannot contain arbitrary code or CSS.
 - A private draft preview, explicit publication, immutable published history and restoration of an earlier publication. Preview and public pages use the same storefront renderer.
+- Exact-product sharing: seller cards share the currently published product, while customer details offer Share product and Copy link. Native sharing falls back to clipboard or a selectable link. Product URLs survive refresh and browser Back/Forward; private preview does not expose sharing controls.
 - Basic seller insights for the last 30 days: visits, product opens, Reel plays and WhatsApp taps, plus catalogue/import health. A WhatsApp tap measures contact intent, not a sent message or sale.
 - An outbound Mac worker for accessible Instagram source collection and complete video validation. Saved sources survive interrupted collection and remain available for review.
 
@@ -41,6 +42,8 @@ Tests use isolated local SQLite and storage fixtures. They cover authentication,
 Saving a draft or marking a product active does not change the public website. Publish creates a consistent snapshot of the shop, active products, collections and appearance; customers read only the current published snapshot. Later edits stay private until the next publication. Restoring a published version creates another publication and keeps the current draft saved. The shop address cannot change after its first publication.
 
 There is no studio approval step. Seller confirmation and publication are the normal workflow. The customer WhatsApp button opens the seller's chat with an enquiry prepared; it does not send a message automatically.
+
+Use **Share live** in Collection to share a product from the actual current publication. Sharing rechecks that publication and uses its public title, so newer private draft edits stay private. A product that is not on the live website offers **Publish to share**; a failed publication check offers **Check sharing again**. Customer product details also provide **Share product** and **Copy link**. If device sharing or automatic copying is unavailable, a selectable link remains available. A removed or unknown product link displays an unavailable notice without disclosing private product details.
 
 ## Media and imports
 

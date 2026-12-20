@@ -1,4 +1,5 @@
 import { api } from './api.mjs';
+import { shareProduct, copyProduct, showManualCopy, createProductNavigation } from './sharing.mjs';
 import { $, $$, escape, safeUrl, assetUrl, money, icon, emptyState, enableImageFallback } from './dom.mjs';
 const renderCleanups = new WeakMap();
 const PALETTES = { rose: { bg: '#faf5f2', ink: '#322828', accent: '#744846', soft: '#f0e1dc' }, sand: { bg: '#f8f5ec', ink: '#353229', accent: '#746347', soft: '#e9e1d1' }, ink: { bg: '#f5f5f3', ink: '#202724', accent: '#283b34', soft: '#e0e5df' }, sage: { bg: '#f2f5ef', ink: '#28382d', accent: '#49684c', soft: '#e1e8dc' } };
@@ -14,7 +15,7 @@ export function renderStorefront(container, snapshot, { preview = false, onEvent
     renderCleanups.get(container)?.();
     const shop = snapshot.shop || {}, theme = { ...defaultTheme(), ...(snapshot.theme || {}) }, products = (snapshot.products || []).filter(p => p.status !== 'archived'), collections = snapshot.collections || [], palette = PALETTES[theme.palette] || PALETTES.rose;
     const lookup = new Map(products.map(p => [p.id, p]));
-    let filter = '', search = '';
+    let filter = '', search = '', navigation = null, activeDialog = null, opener = null;
     container.className = `storefront sf-layout-${['boutique', 'editorial', 'minimal'].includes(theme.layout) ? theme.layout : 'boutique'} sf-font-${theme.font === 'sans' ? 'sans' : 'serif'} ${preview ? 'is-preview' : ''}`;
     for (const [key, value] of Object.entries(palette))
         container.style.setProperty('--sf-' + key, value);
@@ -31,7 +32,34 @@ export function renderStorefront(container, snapshot, { preview = false, onEvent
     const reelsHTML = videos.length ? `<section class="sf-section"><div class="sf-section-head"><div><p class="sf-eyebrow">IN MOTION</p><h2>See the details come alive</h2></div></div><div class="sf-reel-grid">${videos.map(({ product, video }) => `<article><video src="${escape(assetUrl(video))}" controls preload="none" playsinline aria-label="Video of ${escape(product.title)}"></video><button data-open-product="${escape(product.id)}">${escape(product.title)}</button></article>`).join('')}</div></section>` : '';
     const sections = { hero: heroHTML, featured: featured.length ? `<section class="sf-section"><div class="sf-section-head"><div><p class="sf-eyebrow">SELECTED FOR YOU</p><h2>Our favourites</h2></div></div><div class="sf-product-grid">${featured.map(p => productCard(p, theme)).join('')}</div></section>` : '', collections: collectionHTML, products: productsHTML, reels: reelsHTML, about: `<section class="sf-about"><p class="sf-eyebrow">A NOTE FROM ${brand}</p><h2>There’s a story in every piece.</h2><p>${escape(shop.description || 'Discover the collection at your own pace. When something catches your eye, speak to us directly for the details.')}</p>${contact ? `<a class="sf-button" href="${escape(contact)}" target="_blank" rel="noopener noreferrer" data-whatsapp>Speak to us on WhatsApp ${icon('external')}</a>` : ''}</section>` };
     container.innerHTML = `${preview ? '<div class="sf-preview-banner">Private preview · Your saved draft</div>' : ''}<header class="sf-header"><a href="#" class="sf-brand">${logoSrc ? `<img src="${escape(logoSrc)}" alt="${brand}">` : `<span>${brand}</span>`}</a><nav aria-label="Shop navigation"><a href="#shop-products">Collection</a>${contact ? `<a href="${escape(contact)}" target="_blank" rel="noopener noreferrer" data-whatsapp>Contact us ${icon('external')}</a>` : ''}</nav></header><main>${(theme.sections || defaultTheme().sections).filter(s => s.enabled && sections[s.id]).map(s => sections[s.id]).join('')}</main><footer class="sf-footer"><span>${brand}</span><span>Original pieces. A direct connection.</span><a href="/v2" target="_blank" rel="noopener">Made with rd.ai studio</a></footer>`;
+    if (!preview) {
+        const notice = document.createElement('section');
+        notice.className = 'sf-section';
+        notice.id = 'sf-unavailable-product';
+        notice.setAttribute('role', 'status');
+        notice.hidden = true;
+        notice.innerHTML = '<p>This product is no longer available in this collection.</p><button type="button" class="button secondary" data-browse-collection>Browse the collection</button>';
+        $('.sf-header', container).after(notice);
+    }
     enableImageFallback(container);
+    const showProduct = (id, { unavailable = false } = {}) => {
+        activeDialog?.({ restoreFocus: !id });
+        activeDialog = null;
+        const notice = $('#sf-unavailable-product', container);
+        if (notice)
+            notice.hidden = !unavailable;
+        if (!id)
+            return;
+        const product = lookup.get(id);
+        if (!product)
+            return;
+        const returnFocus = opener?.isConnected ? opener : $$('[data-open-product]', container).find(button => button.dataset.openProduct === id);
+        activeDialog = openProduct(product, shop, theme, { preview, onEvent, returnFocus, onClose: () => { if (preview) { activeDialog?.(); activeDialog = null; } else navigation?.close(); } });
+        if (!preview)
+            onEvent?.('product_view', id);
+    };
+    if (!preview)
+        navigation = createProductNavigation({ productIds: lookup.keys(), onChange: showProduct });
     const updateGrid = () => { const ids = filter ? collections.find(c => c.id === filter)?.productIds || [] : null; const filtered = products.filter(p => (!ids || ids.includes(p.id)) && (!search || [p.title, p.description, p.colour, p.fabric].join(' ').toLowerCase().includes(search))); const grid = $('#shop-products .sf-product-grid', container); if (grid) {
         grid.innerHTML = filtered.map(p => productCard(p, theme)).join('') || '<p class="sf-no-results">No pieces match your search.</p>';
         enableImageFallback(grid);
@@ -41,10 +69,16 @@ export function renderStorefront(container, snapshot, { preview = false, onEvent
     const handleClick = event => { const open = event.target.closest('[data-open-product]'); if (open) {
         const p = lookup.get(open.dataset.openProduct);
         if (p) {
-            openProduct(p, shop, theme, { preview, onEvent });
-            if (!preview)
-                onEvent?.('product_view', p.id);
+            opener = open;
+            if (preview)
+                showProduct(p.id);
+            else
+                navigation.open(p.id);
         }
+        return;
+    } if (event.target.closest('[data-browse-collection]')) {
+        navigation?.close();
+        $('#shop-products', container)?.scrollIntoView({ behavior: 'smooth' });
         return;
     } const collection = event.target.closest('[data-collection]'); if (collection) {
         filter = collection.dataset.collection;
@@ -59,15 +93,12 @@ export function renderStorefront(container, snapshot, { preview = false, onEvent
             if (other !== video)
                 other.pause(); if (!preview)
             onEvent?.('reel_play', null); });
-    const requested = new URLSearchParams(location.search).get('product');
-    if (requested && lookup.has(requested) && !preview)
-        openProduct(lookup.get(requested), shop, theme, { preview, onEvent });
-    const cleanup = () => { container.removeEventListener('click', handleClick); for (const v of $$('video', container))
+    const cleanup = () => { navigation?.dispose(); activeDialog?.({ restoreFocus: false }); activeDialog = null; container.removeEventListener('click', handleClick); for (const v of $$('video', container))
         v.pause(); };
     renderCleanups.set(container, cleanup);
     return cleanup;
 }
-function openProduct(product, shop, theme, { preview = false, onEvent } = {}) {
+function openProduct(product, shop, theme, { preview = false, onEvent, onClose, returnFocus } = {}) {
     let dialog = $('#v2-product-dialog');
     if (dialog) {
         for (const v of $$('video', dialog))
@@ -78,33 +109,83 @@ function openProduct(product, shop, theme, { preview = false, onEvent } = {}) {
     dialog.id = 'v2-product-dialog';
     dialog.className = 'sf-product-dialog';
     const photos = productPhotos(product), videos = productVideos(product), contact = whatsapp(shop, product);
-    let index = 0;
+    let index = 0, disposed = false, sharing = false, closeManualCopy = null;
     const reelUrls = (product.reelUrls || product.sources?.map(s => s.url) || []).map(url => safeUrl(url)).filter(url => { try {
         return ['www.instagram.com', 'instagram.com'].includes(new URL(url).hostname);
     }
     catch {
         return false;
     } });
-    dialog.innerHTML = `<button class="dialog-close" aria-label="Close product">${icon('close')}</button><div class="sf-product-detail"><div class="sf-detail-gallery"><div class="sf-detail-main">${photos.length ? `<img src="${escape(assetUrl(photos[0]))}" alt="${escape(product.title)}">` : '<span class="image-unavailable">Image unavailable</span>'}</div>${photos.length > 1 ? `<div class="sf-thumbnails">${photos.map((p, i) => `<button type="button" data-photo="${i}" aria-label="View photo ${i + 1}" class="${!i ? 'selected' : ''}"><img src="${escape(assetUrl(p))}" alt=""></button>`).join('')}</div>` : ''}${videos.map(v => `<video controls preload="none" playsinline src="${escape(assetUrl(v))}" aria-label="${escape(product.title)} video"></video>`).join('')}</div><div class="sf-detail-copy"><p class="sf-eyebrow">${escape(shop.name)}</p><h1>${escape(product.title)}</h1><p class="sf-detail-price">${escape(price(product))}</p>${product.description ? `<p class="sf-description">${escape(product.description)}</p>` : ''}<dl>${[['Colour', product.colour], ['Fabric', product.fabric], ['Work', product.work], ['Sizes', (product.sizes || []).join(' · ')], ['Availability', product.availability]].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('')}</dl>${contact ? `<a class="sf-button full" href="${escape(contact)}" target="_blank" rel="noopener noreferrer" data-detail-whatsapp>Enquire on WhatsApp ${icon('external')}</a>` : '<p class="muted">Contact details will be available soon.</p>'}${reelUrls.map(url => `<a class="sf-original" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View original Instagram post ${icon('external')}</a>`).join('')}<p class="sf-direct-note">A direct conversation with the seller. No checkout required.</p></div></div>`;
+    dialog.innerHTML = `<button class="dialog-close" aria-label="Close product">${icon('close')}</button><div class="sf-product-detail"><div class="sf-detail-gallery"><div class="sf-detail-main">${photos.length ? `<img src="${escape(assetUrl(photos[0]))}" alt="${escape(product.title)}">` : '<span class="image-unavailable">Image unavailable</span>'}</div>${photos.length > 1 ? `<div class="sf-thumbnails">${photos.map((p, i) => `<button type="button" data-photo="${i}" aria-label="View photo ${i + 1}" class="${!i ? 'selected' : ''}"><img src="${escape(assetUrl(p))}" alt=""></button>`).join('')}</div>` : ''}${videos.map(v => `<video controls preload="none" playsinline src="${escape(assetUrl(v))}" aria-label="${escape(product.title)} video"></video>`).join('')}</div><div class="sf-detail-copy"><p class="sf-eyebrow">${escape(shop.name)}</p><h1 id="v2-product-title">${escape(product.title)}</h1><p class="sf-detail-price">${escape(price(product))}</p>${product.description ? `<p class="sf-description">${escape(product.description)}</p>` : ''}<dl>${[['Colour', product.colour], ['Fabric', product.fabric], ['Work', product.work], ['Sizes', (product.sizes || []).join(' · ')], ['Availability', product.availability]].filter(([, v]) => v).map(([k, v]) => `<div><dt>${k}</dt><dd>${escape(v)}</dd></div>`).join('')}</dl>${contact ? `<a class="sf-button full" href="${escape(contact)}" target="_blank" rel="noopener noreferrer" data-detail-whatsapp>Enquire on WhatsApp ${icon('external')}</a>` : '<p class="muted">Contact details will be available soon.</p>'}${preview ? '' : '<div class="form-pair"><button type="button" class="button secondary" data-share-product>Share product</button><button type="button" class="button secondary" data-copy-product>Copy link</button></div><p class="helper" data-share-status role="status" aria-live="polite" hidden></p>'}${reelUrls.map(url => `<a class="sf-original" href="${escape(url)}" target="_blank" rel="noopener noreferrer">View original Instagram post ${icon('external')}</a>`).join('')}<p class="sf-direct-note">A direct conversation with the seller. No checkout required.</p></div></div>`;
+    dialog.setAttribute('aria-labelledby', 'v2-product-title');
     document.body.append(dialog);
     enableImageFallback(dialog);
     dialog.showModal();
-    const close = () => { for (const v of $$('video', dialog))
-        v.pause(); dialog.close(); dialog.remove(); };
-    $('.dialog-close', dialog).onclick = close;
+    const dispose = ({ restoreFocus = true } = {}) => {
+        if (disposed)
+            return;
+        disposed = true;
+        closeManualCopy?.({ restoreFocus: false });
+        for (const video of $$('video', dialog))
+            video.pause();
+        if (dialog.open)
+            dialog.close();
+        dialog.remove();
+        if (restoreFocus && returnFocus?.isConnected)
+            returnFocus.focus({ preventScroll: true });
+    };
+    const requestClose = () => onClose ? onClose() : dispose();
+    $('.dialog-close', dialog).onclick = requestClose;
     dialog.addEventListener('click', e => { if (e.target === dialog)
-        close(); const b = e.target.closest('[data-photo]'); if (b) {
+        requestClose(); const b = e.target.closest('[data-photo]'); if (b) {
         index = Number(b.dataset.photo);
         $('.sf-detail-main img', dialog).src = assetUrl(photos[index]);
         $$('[data-photo]', dialog).forEach(t => t.classList.toggle('selected', t === b));
     } if (e.target.closest('[data-detail-whatsapp]') && !preview)
         onEvent?.('whatsapp_click', product.id); });
-    dialog.addEventListener('cancel', close);
+    dialog.addEventListener('cancel', event => { event.preventDefault(); requestClose(); });
     for (const v of $$('video', dialog))
         v.addEventListener('play', () => { for (const other of $$('video', dialog))
             if (other !== v)
                 other.pause(); if (!preview)
             onEvent?.('reel_play', product.id); });
+    if (!preview) {
+        const buttons = $$('[data-share-product],[data-copy-product]', dialog), status = $('[data-share-status]', dialog);
+        const share = async copy => {
+            if (sharing || disposed)
+                return;
+            sharing = true;
+            buttons.forEach(button => button.disabled = true);
+            status.hidden = true;
+            try {
+                const result = await (copy ? copyProduct : shareProduct)({ slug: shop.slug, id: product.id, title: product.title });
+                if (disposed)
+                    return;
+                if (result.status === 'manual') {
+                    closeManualCopy?.({ restoreFocus: false });
+                    closeManualCopy = showManualCopy({ url: result.url });
+                }
+                else if (result.status !== 'cancelled') {
+                    status.textContent = result.status === 'shared' ? 'Product shared.' : 'Product link copied.';
+                    status.hidden = false;
+                }
+            }
+            catch {
+                if (!disposed) {
+                    status.textContent = 'The product link could not be prepared. Please reopen this product and try again.';
+                    status.hidden = false;
+                }
+            }
+            finally {
+                sharing = false;
+                if (!disposed)
+                    buttons.forEach(button => button.disabled = false);
+            }
+        };
+        $('[data-share-product]', dialog).onclick = () => share(false);
+        $('[data-copy-product]', dialog).onclick = () => share(true);
+    }
+    return dispose;
 }
 export async function startStorefront(root) { const slug = decodeURIComponent(location.pathname.split('/').filter(Boolean).at(-1)); try {
     const data = await api('/storefront/' + encodeURIComponent(slug));
