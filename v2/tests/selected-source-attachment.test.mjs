@@ -110,7 +110,7 @@ test('a fresh selection already in the linked gallery records a fenced receipt w
 test('even a no-change receipt rejects a source change at its atomic insert fence',async t=>{
  const f=await setup(t),s=await f.source(),p=await f.create();assert.equal((await f.send(s,{productId:p.id,expectedVersion:p.version})).status,200);
  const current=await f.get(p),data=f.command(s,current,[s.assets[0]]),batch=f.DB.batch,before=f.state();let fired=false;
- f.DB.batch=async statements=>{if(!fired&&statements[0]?.sql.includes("'source_media_attachment'")){fired=true;f.db.prepare('UPDATE v2_sources SET version=version+1 WHERE id=?').run(s.id);}return batch(statements);};
+ f.DB.batch=async statements=>{if(!fired&&statements[0]?.sql.includes('INSERT INTO v2_events')){fired=true;f.db.prepare('UPDATE v2_sources SET version=version+1 WHERE id=?').run(s.id);}return batch(statements);};
  const response=await f.send(s,data);assert.equal(fired,true);assert.equal(response.status,409);assert.equal(f.events().length,0);assert.deepEqual(f.state().v2_products,before.v2_products);assert.deepEqual(f.state().v2_shops,before.v2_shops);
 });
 
@@ -169,7 +169,7 @@ test('a later real worker capture may reorder source files but cannot rebase a s
  const receipt=JSON.parse(f.events()[0].payload_json);assert.deepEqual(receipt.selectedAssetIds,s.assets.map(a=>a.id));
 });
 
-for(const race of ['revoke','demote','product','source','shop','withdraw','unlink','reorder','provenance','archive'])test(`a racing ${race} change prevents all selected-media writes and its receipt`,async t=>{
+for(const race of ['revoke','demote','product','source','shop','withdraw','unlink','reorder','provenance','archive','kind'])test(`a racing ${race} change prevents all selected-media writes and its receipt`,async t=>{
  const f=await setup(t),s=await f.source(),p=await f.create(),data=f.command(s,p,[s.assets[0],s.assets[1]]),sourceBefore=f.row(s),draft=f.draft(),batch=f.DB.batch;
  let fired=false;
  f.DB.batch=async statements=>{
@@ -185,6 +185,7 @@ for(const race of ['revoke','demote','product','source','shop','withdraw','unlin
    if(race==='reorder')f.db.prepare('UPDATE v2_source_assets SET position=99 WHERE source_id=? AND asset_id=?').run(s.id,s.assets[0].id);
    if(race==='provenance')f.db.prepare("UPDATE v2_assets SET provenance='browser_screenshot' WHERE id=?").run(s.assets[0].id);
    if(race==='archive')f.db.prepare("UPDATE v2_products SET status='archived',version=version+1 WHERE id=?").run(p.id);
+   if(race==='kind')f.db.prepare("UPDATE v2_assets SET kind='photo' WHERE id=?").run(s.assets[1].id);
   }
   return batch(statements);
  };

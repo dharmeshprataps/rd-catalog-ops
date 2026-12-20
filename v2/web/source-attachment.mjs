@@ -1,14 +1,9 @@
 import {canEditShop, requireShopEdit} from './permissions.mjs';
 import {shopApi} from './api.mjs';
-import {$, $$, escape, assetUrl, safeUrl, mediaTile, setError, toast, buttonBusy, enableImageFallback} from './dom.mjs';
+import {$, $$, escape, safeUrl, mediaTile, setError, toast, buttonBusy, enableImageFallback} from './dom.mjs';
 
-const eligibleMedia = asset => ['photo', 'video'].includes(asset?.kind) && asset.validationStatus === 'ready' && Boolean(assetUrl(asset));
-const sourceMedia = source => {
-    const byId = new Map([...(source.photos || []), ...(source.videos || [])].filter(eligibleMedia).map(asset => [asset.id, asset]));
-    const order = Array.isArray(source.mediaOrder) ? source.mediaOrder : [...byId.keys()];
-    const seen = new Set();
-    return order.map(id => byId.get(id)).filter(asset => { if (!asset || seen.has(asset.id)) return false; seen.add(asset.id); return true; });
-};
+import {orderedSourceMedia, sourceMediaPreview} from './source-media.mjs';
+
 const quantity = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 
 /** A confirmed command names one destination and an exact subset; retries retain that command. */
@@ -60,7 +55,7 @@ export function openSourceAttachment(source, context, onSaved, {sourcesPath = 's
     const renderFiles = () => {
         for (const video of $$('video', mediaRoot)) video.pause();
         const existing = new Set((destination?.media || []).map(asset => asset.id));
-        mediaRoot.innerHTML = '<legend class="visually-hidden">Choose saved photos and videos</legend>' + files.map((asset, index) => `<article class="source-attachment-file">${asset.kind === 'video' ? `<div class="media-visual is-video"><video src="${escape(assetUrl(asset))}" controls playsinline preload="metadata" aria-label="Saved post video, file ${index + 1}"></video></div>` : mediaTile(asset)}<label class="source-attachment-file-choice"><input type="checkbox" data-source-asset="${escape(asset.id)}" ${selection.has(asset.id) ? 'checked' : ''}><span>File ${index + 1} · ${asset.kind === 'video' ? 'Video' : asset.sourceSelection === 'seller_selected' ? 'Seller-selected photo' : 'Photo'}${existing.has(asset.id) ? '<small>Already in this gallery</small>' : ''}</span></label></article>`).join('');
+        mediaRoot.innerHTML = '<legend class="visually-hidden">Choose saved photos and videos</legend>' + files.map((asset, index) => `<article class="source-attachment-file">${sourceMediaPreview(asset, index)}<label class="source-attachment-file-choice"><input type="checkbox" data-source-asset="${escape(asset.id)}" ${selection.has(asset.id) ? 'checked' : ''}><span>File ${index + 1} · ${asset.kind === 'video' ? 'Video' : asset.sourceSelection === 'seller_selected' ? 'Seller-selected photo' : 'Photo'}${existing.has(asset.id) ? '<small>Already in this gallery</small>' : ''}</span></label></article>`).join('');
         enableImageFallback(mediaRoot); sync();
     };
     const renderTarget = () => {
@@ -107,7 +102,7 @@ export function openSourceAttachment(source, context, onSaved, {sourcesPath = 's
             if (!current()) return;
             const found = (sources.sources || []).find(item => item.id === source.id);
             if (!found) throw Error('This post is no longer in the displayed results. Close this dialog and refresh Imports to find it again.');
-            currentSource = found; const nextFiles = sourceMedia(found), eligible = new Set(nextFiles.map(asset => asset.id));
+            currentSource = found; const nextFiles = orderedSourceMedia(found), eligible = new Set(nextFiles.map(asset => asset.id));
             const removed = [...selection].filter(id => !eligible.has(id)).length;
             selection = selectionInitialized ? new Set([...selection].filter(id => eligible.has(id))) : new Set(eligible);
             selectionInitialized = true; files = nextFiles; renderPost();

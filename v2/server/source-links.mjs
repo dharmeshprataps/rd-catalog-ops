@@ -1,8 +1,9 @@
 /** Source relationships are seller-owned metadata, resolved only within their shop. */
-import {all,validId} from './core.mjs';
+import {all,validId,first,fail} from './core.mjs';
 import {assetView} from './media.mjs';
 
 export function sourceMetadata(source){try{const value=JSON.parse(source.metadata_json);return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return{};}}
+export async function readSourceRow(env,shopId,sourceId){const source=await first(env,'SELECT * FROM v2_sources WHERE id=? AND shop_id=?',sourceId,shopId);if(!source)fail(404,'Source not found.','source_not_found');return source;}
 export const SOURCE_MEDIA_PROVENANCE="'seller_upload','instagram_original','video_frame'";
 export function sellerSelectedPhotoIds(source){const ids=sourceMetadata(source).sellerSelectedPhotoIds;return new Set(Array.isArray(ids)?ids.slice(0,1000).filter(validId):[]);}
 // A seller-selected edge is not capture evidence. Keep prior legitimate byte

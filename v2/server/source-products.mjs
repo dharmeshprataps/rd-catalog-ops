@@ -2,19 +2,21 @@ import {fail,json,readJson,strictObject,textField,first,all,uuid,nowIso,validId,
 import {requireMembership,requireShopEditor} from './auth.mjs';
 import {positiveVersion} from './theme.mjs';
 import {handleCatalog} from './catalog.mjs';
-import {linkedSourceProducts,readSourceAssets,readSourceAssetRows,sourceMetadata,sourceProductLinksExplicit,SOURCE_MEDIA_PROVENANCE} from './source-links.mjs';
-import {attachmentIntent,attachmentRecorded,attachmentReceipt} from './source-attachment-intents.mjs';
+import {linkedSourceProducts,readSourceAssets,readSourceAssetRows,sourceMetadata,sourceProductLinksExplicit,readSourceRow as sourceRow} from './source-links.mjs';
+import {attachmentIntent,attachmentRecorded,attachmentReceipt,selectedSourceFence} from './source-attachment-intents.mjs';
+import {createSelectedSourceProduct} from './source-selected-products.mjs';
 export {correctSourceProduct} from './source-corrections.mjs';
 
 const fence='EXISTS(SELECT 1 FROM v2_shops WHERE id=? AND mutation_token=?)';
 const readySource="(SELECT COUNT(*) FROM v2_source_assets s JOIN v2_assets a ON a.id=s.asset_id WHERE s.source_id=? AND a.shop_id=? AND a.validation_status='ready' AND a.id IN(SELECT value FROM json_each(?)))=?";
 const editor=shop=>{if(!['owner','editor'].includes(shop.membership_role))fail(403,'A shop editor is required to add source content.','source_edit_forbidden');};
-async function sourceRow(env,shopId,sourceId){const source=await first(env,'SELECT * FROM v2_sources WHERE id=? AND shop_id=?',sourceId,shopId);if(!source)fail(404,'Source not found.','source_not_found');return source;}
 const productResponse=(request,env,user,shopId,id)=>handleCatalog(new Request(request.url,{method:'GET',headers:request.headers}),env,user,shopId,'products/'+id);
 
 export async function productFromSource(request,env,user,shopId,sourceId,{initialStatus='draft'}={}){
  if(!['draft','active'].includes(initialStatus))fail(400,'Choose a supported initial product status.','invalid_product_status');
- const data=strictObject(await readJson(request),['title','expectedSourceVersion']),shop=await requireMembership(env,user.id,shopId),source=await sourceRow(env,shopId,sourceId),linked=await linkedSourceProducts(env,shopId,source);
+ const data=strictObject(await readJson(request),['title','expectedSourceVersion','assetIds','coverAssetId','requestId']);
+ if(data.assetIds!==undefined||data.coverAssetId!==undefined||data.requestId!==undefined)return createSelectedSourceProduct(env,user,shopId,sourceId,data);
+ const shop=await requireMembership(env,user.id,shopId),source=await sourceRow(env,shopId,sourceId),linked=await linkedSourceProducts(env,shopId,source);
  if(data.expectedSourceVersion!==undefined)positiveVersion(data.expectedSourceVersion);
  if(linked.length===1)return productResponse(request,env,user,shopId,linked[0].id);
  if(linked.length>1)fail(409,'This post is linked to several products. Choose a linked product to open.','source_has_products');
@@ -53,14 +55,11 @@ export async function attachSourceToProduct(request,env,user,shopId,sourceId){
  const existing=await all(env,'SELECT a.id,a.kind,a.shop_id,m.position FROM v2_product_media m JOIN v2_assets a ON a.id=m.asset_id WHERE m.product_id=? ORDER BY m.position,a.id',product.id);if(existing.some(asset=>asset.shop_id!==shopId))fail(409,'The existing gallery needs review before adding content.','foreign_media');
  const have=new Set(existing.map(asset=>asset.id)),added=incoming.filter(asset=>!have.has(asset.id)),combined=[...existing,...added];if(combined.filter(asset=>asset.kind==='photo').length>24||combined.filter(asset=>asset.kind==='video').length>12||combined.length>36)fail(400,'This would exceed the gallery limit of 24 photos and 12 videos.','source_gallery_limit');
  let urls;try{urls=JSON.parse(product.reel_urls_json);}catch{}if(!Array.isArray(urls)||urls.some(url=>typeof url!=='string'))fail(409,'Review the product links before adding this post.','invalid_reels');const alreadyHasUrl=urls.includes(source.canonical_url);if(!alreadyHasUrl)urls=[...urls,source.canonical_url];if(urls.length>12)fail(400,'Remove an original Instagram link before adding another post. The limit is twelve.','source_reel_limit');
- const metadata={...sourceMetadata(source),productIds:[...new Set([...linked.map(item=>item.id),product.id])]},token=uuid(),stamp=nowIso(),ids=JSON.stringify(incoming.map(asset=>({id:asset.id,position:asset.position}))),args=[shopId,token];
- const readySelection=`(SELECT COUNT(*) FROM v2_source_assets edge JOIN v2_assets a ON a.id=edge.asset_id
-  JOIN json_each(?) selected ON a.id=json_extract(selected.value,'$.id') AND edge.position=json_extract(selected.value,'$.position')
-  WHERE edge.source_id=? AND a.shop_id=? AND a.validation_status='ready' AND a.kind IN ('photo','video') AND a.provenance IN (${SOURCE_MEDIA_PROVENANCE}))=?`;
+ const metadata={...sourceMetadata(source),productIds:[...new Set([...linked.map(item=>item.id),product.id])]},token=uuid(),stamp=nowIso(),args=[shopId,token],selectionFence=selectedSourceFence(shopId,sourceId,incoming);
  const condition=`id=? AND draft_version=? AND EXISTS(SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN ('owner','editor'))
   AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=? AND version=? AND status<>'archived')
-  AND EXISTS(SELECT 1 FROM v2_sources WHERE id=? AND shop_id=? AND version=?) AND ${readySelection}${intent?' AND NOT EXISTS(SELECT 1 FROM v2_events WHERE id=?)':''}`;
- const conditionArgs=[shopId,shop.draft_version,shopId,user.id,product.id,shopId,data.expectedVersion,sourceId,shopId,source.version,ids,sourceId,shopId,incoming.length,...intent?[intent.id]:[]];
+  AND EXISTS(SELECT 1 FROM v2_sources WHERE id=? AND shop_id=? AND version=?) AND ${selectionFence.sql}${intent?' AND NOT EXISTS(SELECT 1 FROM v2_events WHERE id=?)':''}`;
+ const conditionArgs=[shopId,shop.draft_version,shopId,user.id,product.id,shopId,data.expectedVersion,sourceId,shopId,source.version,...selectionFence.args,...intent?[intent.id]:[]];
  // A deliberate duplicate selection still needs a durable receipt. It need not
  // create a new unpublished catalogue revision when every relationship exists.
  if(intent&&!added.length&&alreadyLinked&&alreadyHasUrl){
