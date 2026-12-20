@@ -17,9 +17,13 @@ Seller: `/v2`, `/v2/seller`, `/v2/seller/:slug`. Public shop: `/v2/s/:slug`. Sta
 
 Authentication: POST `/api/v2/auth/signup`, `/login`, `/logout`; GET `/api/v2/session`.
 
-Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/readiness`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.
+Private resources: `/api/v2/shops/:shopId`, `/products`, `/assets`, `/collections`, `/theme`, `/preview`, `/readiness`, `/onboarding`, `/publish`, `/publications`, `/imports`, `/sources`, `/insights`.
 
 Readiness is a read-only, membership-scoped projection of the saved draft. It uses the same predicate as publication and returns corrective actions, the checked draft version, publication permission and optional video counts. It is not a reservation or permission grant: publication still checks current versions, membership and media atomically. Readiness is never included in the customer snapshot.
+
+Onboarding is a read-only membership/version-scoped projection of saved media, sources, products, Instagram job progress and shared publication readiness. It returns contact/content/product/publish steps, role permissions and existing-tool actions. It performs no job creation, completion acknowledgement or publication. Optional measurements and appearance create no new publishing requirements. A failed read returns an error, never invented zero progress.
+
+Products expose `measurements: {unit,status,values,notes,notesSource}`. Units are `in`/`cm`; numeric status is `unconfirmed`/`estimated`/`confirmed`; six nullable values are `bust`, `waist`, `hips`, `blouseLength`, `skirtLength`, `dupattaLength`. `notesSource` independently labels qualitative text as `inferred`/`seller`. Physical numbers are never inferred by the backend. Strict fields, finite numeric bounds and plain text are validated. The sidecar row has the product foreign key and uses the same atomic shop/product mutation fence. Omitted PATCH measurements remain intact, including during source re-import/attachment. Publications snapshot measurements and rollback restores only that revision; older snapshots normalize unknown values without reading a current private sidecar.
 
 Public reads: `/api/v2/storefront/:slug`, `/api/v2/media/:assetId`. Public metrics accept a bounded event allowlist and never claim WhatsApp taps are sales.
 

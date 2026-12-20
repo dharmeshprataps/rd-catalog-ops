@@ -4,6 +4,7 @@ import { renderCollection } from './products.mjs';
 import { renderMedia, renderImports, renderSettings } from './workspace.mjs';
 import { renderWebsite } from './website.mjs';
 import { renderStorefront } from './storefront.mjs';
+import { mountOnboarding } from './onboarding.mjs';
 const NAV = [['collection', 'Collection'], ['media', 'Media'], ['website', 'Website'], ['imports', 'Imports'], ['settings', 'Settings']];
 export async function startSeller(root) {
     document.title = 'rd.ai studio · Seller workspace';
@@ -118,7 +119,27 @@ export async function startSeller(root) {
             }
         } };
     }
-    function renderAccessError() { root.innerHTML = `<main id="main" class="initial-state"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">SHOP ACCESS</p><h1>This shop isn’t linked to your account.</h1><p>Open the private invitation for this shop, or choose one of your own saved shops.</p><div class="access-shops">${session.shops.map(s => `<a class="button secondary" href="/v2/seller/${escape(s.slug)}">${escape(s.name)}</a>`).join('')}</div><button class="quiet-link" id="access-signout">Use another account</button></main>`; $('#access-signout', root).onclick = signOut; }
+    function renderAccessError() {
+        const empty=!session.shops.length;
+        root.innerHTML = `<main id="main" class="initial-state"><a class="wordmark" href="/v2">rd<span>.</span>ai <small>STUDIO</small></a><p class="eyebrow">YOUR SHOP WORKSPACE</p><h1>${empty?'Create your own corner.':'This shop isn’t linked to your account.'}</h1><p>${empty?'You are signed in. Create a private shop, or open the invitation for a shop you have been given access to.':'Open the private invitation for this shop, or choose one of your own saved shops.'}</p><div class="access-shops">${session.shops.map(s => `<a class="button secondary" href="/v2/seller/${escape(s.slug)}">${escape(s.name)}</a>`).join('')}</div><button class="button primary" id="access-create-shop">Create my own shop</button><form id="new-shop-form" class="panel create-shop-form" hidden><h2>Your new shop</h2><p class="helper">This creates a separate private shop for your account. It does not claim the shop in a shared link.</p><label class="field">Shop name<input name="name" required maxlength="100" autocomplete="organization"></label><label class="field">Shop address<input name="slug" required minlength="3" maxlength="60" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" autocapitalize="none" spellcheck="false" placeholder="your-shop-name"><small>Lowercase letters, numbers and hyphens. This address belongs to your new shop.</small></label><p id="create-shop-error" class="form-error" role="alert" hidden></p><button type="submit" class="button primary">Create private shop</button><button type="button" class="quiet-link" data-cancel-create-shop>Cancel</button></form><button class="quiet-link" id="access-signout">Use another account</button></main>`;
+        $('#access-signout', root).onclick = signOut;
+        const form=$('#new-shop-form',root),open=$('#access-create-shop',root),submit=$('button[type="submit"]',form),accessEpoch=epoch,accessAccount=session.user.id;let creating=false;
+        const currentAccess=()=>form.isConnected&&epoch===accessEpoch&&session?.user?.id===accessAccount;
+        open.onclick=()=>{form.hidden=false;open.hidden=true;form.elements.name.focus();};
+        $('[data-cancel-create-shop]',form).onclick=()=>{if(creating)return;form.hidden=true;open.hidden=false;open.focus();};
+        form.onsubmit=async event=>{
+            event.preventDefault();if(creating||!form.reportValidity())return;creating=true;buttonBusy(submit,true,'Creating…');setError($('#create-shop-error',form),'');const data={name:form.elements.name.value.trim(),slug:form.elements.slug.value.trim()};
+            form.elements.name.disabled=true;form.elements.slug.disabled=true;
+            const existing=async()=>{const {shops}=await api('/shops');return shops.find(item=>item.slug===data.slug&&item.name===data.name);};
+            try{
+                // Reconcile this exact chosen address before repeating a request.
+                const prior=await existing();if(!currentAccess())return;if(prior){await begin(prior.id);return;}
+                let result;try{result=await api('/shops',{method:'POST',data});}catch(error){if(!currentAccess())return;const recovered=await existing().catch(()=>null);if(!currentAccess())return;if(recovered){await begin(recovered.id);return;}throw error;}
+                if(currentAccess())await begin(result.shop.id);
+            }catch(error){if(form.isConnected)setError($('#create-shop-error',form),error);}
+            finally{creating=false;if(form.isConnected){buttonBusy(submit,false);form.elements.name.disabled=false;form.elements.slug.disabled=false;}}
+        };
+    }
     async function refreshData() { const [info, products, assets, collections] = await Promise.all([shopApi(context.shop, ''), shopApi(context.shop, 'products'), shopApi(context.shop, 'assets'), shopApi(context.shop, 'collections')]); shop = info.shop; context.shop = shop; context.products = products.products || []; context.assets = assets.assets || []; context.collections = collections.collections || []; }
     async function refreshShop() { const info = await shopApi(context.shop, ''); shop = info.shop; context.shop = shop; const title = $('#workspace-shop-name', root); if (title)
         title.textContent = shop.name; const link = $('#open-live-site', root); if (link)
@@ -154,7 +175,11 @@ export async function startSeller(root) {
             dispose?.();
             return;
         }
-        cleanup = dispose;
+        if (view === 'collection') {
+            const setupHost=document.createElement('section');setupHost.className='panel onboarding-panel';setupHost.id='shop-onboarding';panel.prepend(setupHost);
+            const setup=mountOnboarding(setupHost,context);setup.refresh();
+            cleanup=()=>{setup.dispose();dispose?.();};
+        } else cleanup = dispose;
         $('#draft-state', root).textContent = 'Saved to your workspace';
     }
     catch (error) {

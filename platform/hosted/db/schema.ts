@@ -224,6 +224,12 @@ export const v2Products = sqliteTable('v2_products', {
   updatedAt: text('updated_at').notNull(),
 }, table => [index('v2_products_shop_id_status_sort_order_idx').on(table.shopId,table.status,table.sortOrder)]);
 
+export const v2ProductMeasurements = sqliteTable('v2_product_measurements', {
+  productId: text('product_id').notNull().primaryKey().references(() => v2Products.id, {onDelete:'cascade'}),
+  dataJson: text('data_json').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
 export const v2ProductMedia = sqliteTable('v2_product_media', {
   productId: text('product_id').notNull().references(() => v2Products.id),
   assetId: text('asset_id').notNull().references(() => v2Assets.id),

@@ -63,3 +63,8 @@ test('oversized catalogues fail explicitly instead of silently dropping backend 
  const f=fixture();f.options.repository.listProducts=async()=>Array.from({length:501},(_,i)=>({...product,id:`p-${i}`}));
  const response=await handleStorefrontRequest(request('shops/test-shop'),{},f.options);assert.equal(response.status,503);
 });
+test('demo enquiry contact is explicitly configured data and never a default for another seller',()=>{
+ const fixture={seller:{name:'Another seller',handle:'another'},products:[]};assert.equal(demoReadModel(fixture).shop.whatsappNumber,'');
+ fixture.seller.whatsappNumber='919876543210';const model=demoReadModel(fixture);validateStorefront(model,{mode:'demo'});assert.equal(model.shop.whatsappNumber,'919876543210');
+ fixture.seller.whatsappNumber='https://wa.me/not-a-number';assert.equal(demoReadModel(fixture).shop.whatsappNumber,'');
+});

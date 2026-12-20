@@ -5,6 +5,7 @@ import {themeConfig,themeView,objectKeys,plain,uuidList,positiveVersion} from '.
 import {assetView,uploadAsset} from './media.mjs';
 import {shopView,productView,readProducts,readCollections,draftSnapshot,publishSnapshot} from './storefront.mjs';
 import {assessPublicationReadiness} from './readiness.mjs';
+import {measurementData,defaultMeasurements} from './measurements.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
@@ -25,7 +26,7 @@ async function validateGallery(env,shopId,value,cover){
 }
 function assetCondition(ids,shopId){return{sql:"(SELECT COUNT(*) FROM v2_assets WHERE shop_id=? AND validation_status IN ('ready','pending') AND id IN(SELECT value FROM json_each(?)))=?",values:[shopId,JSON.stringify(ids),ids.length]};}
 async function productData(env,shop,data,existing){
- const keys=['expectedVersion','title','description','priceMinor','currency','priceOnRequest','sizes','colour','fabric','work','availability','status','sortOrder','media','coverAssetId','reelUrls'];objectKeys(data,keys);
+ const keys=['expectedVersion','title','description','priceMinor','currency','priceOnRequest','sizes','colour','fabric','work','availability','status','sortOrder','media','coverAssetId','reelUrls','measurements'];objectKeys(data,keys);
  const raw=existing?{title:existing.title,description:existing.description,priceMinor:existing.price_minor,currency:existing.currency,priceOnRequest:Boolean(existing.price_on_request),sizes:JSON.parse(existing.sizes_json),colour:existing.colour,fabric:existing.fabric,work:existing.work,availability:existing.availability,status:existing.status,sortOrder:existing.sort_order,reelUrls:JSON.parse(existing.reel_urls_json)}:{title:'',description:'',priceMinor:null,currency:'INR',priceOnRequest:true,sizes:[],colour:'',fabric:'',work:'',availability:'',status:'draft',sortOrder:0,reelUrls:[]};
  for(const key of Object.keys(raw))if(Object.hasOwn(data,key))raw[key]=data[key];
  raw.title=plain(raw.title,'product title',180,{empty:false});raw.description=plain(raw.description,'description',4000);for(const key of ['colour','fabric','work','availability'])raw[key]=plain(raw[key],key,key==='work'?500:180);
@@ -34,21 +35,24 @@ async function productData(env,shop,data,existing){
  if(!['draft','active','archived'].includes(raw.status))fail(400,'Choose draft, active or archived.','invalid_status');int(raw.sortOrder,'product order');raw.reelUrls=reelUrls(raw.reelUrls);
  let media=data.media;if(media===undefined)media=existing?(await all(env,'SELECT asset_id FROM v2_product_media WHERE product_id=? ORDER BY position',existing.id)).map(row=>({assetId:row.asset_id})):[];
  const cover=Object.hasOwn(data,'coverAssetId')?data.coverAssetId:existing?.cover_asset_id;
- const gallery=await validateGallery(env,shop.id,media,cover);return{...raw,gallery};
+ const gallery=await validateGallery(env,shop.id,media,cover),measurements=Object.hasOwn(data,'measurements')?measurementData(data.measurements):null;return{...raw,gallery,measurements};
+}
+function measurementStatement(env,shop,operation,productId,value){
+ return env.DB.prepare(`INSERT INTO v2_product_measurements(product_id,data_json,updated_at) SELECT ?,?,? WHERE ${FENCE} AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=?) ON CONFLICT(product_id) DO UPDATE SET data_json=excluded.data_json,updated_at=excluded.updated_at WHERE ${FENCE} AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=?)`).bind(productId,JSON.stringify(value),operation.stamp,...operation.args,productId,shop.id,...operation.args,productId,shop.id);
 }
 export async function createProduct(env,user,shopId,data){
  const shop=await requireMembership(env,user.id,shopId),value=await productData(env,shop,data,null),id=uuid();
  const available=assetCondition(value.gallery.ids,shop.id),op=mutation(env,user,shop,`${available.sql} AND (SELECT COUNT(*) FROM v2_products WHERE shop_id=?)<500`,[...available.values,shop.id]);
  const statement=env.DB.prepare(`INSERT INTO v2_products(id,shop_id,title,description,price_minor,currency,price_on_request,sizes_json,colour,fabric,work,availability,status,sort_order,version,cover_asset_id,reel_urls_json,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,? WHERE ${FENCE}`).bind(id,shop.id,value.title,value.description,value.priceMinor,value.currency,value.priceOnRequest?1:0,JSON.stringify(value.sizes),value.colour,value.fabric,value.work,value.availability,value.status,value.sortOrder,value.gallery.cover,JSON.stringify(value.reelUrls),op.stamp,op.stamp,...op.args);
  const links=value.gallery.ids.map((assetId,index)=>env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position) SELECT ?,?,? WHERE ${FENCE}`).bind(id,assetId,index,...op.args));
- await finish(env,op,[statement,...links]);return{product:(await readProducts(env,shop.id)).find(product=>product.id===id),draftVersion:shop.draft_version+1};
+ await finish(env,op,[statement,...links,measurementStatement(env,shop,op,id,value.measurements??defaultMeasurements())]);return{product:(await readProducts(env,shop.id)).find(product=>product.id===id),draftVersion:shop.draft_version+1};
 }
 async function updateProduct(env,user,shop,id,data){
  const existing=await first(env,'SELECT * FROM v2_products WHERE id=? AND shop_id=?',id,shop.id);if(!existing)fail(404,'Product not found.','product_not_found');positiveVersion(data.expectedVersion);if(existing.version!==data.expectedVersion)fail(409,'This product changed. Refresh before saving.','version_conflict');
  const value=await productData(env,shop,data,existing),available=assetCondition(value.gallery.ids,shop.id),op=mutation(env,user,shop,`${available.sql} AND EXISTS(SELECT 1 FROM v2_products WHERE id=? AND shop_id=? AND version=?)`,[...available.values,id,shop.id,existing.version]);
  const statement=env.DB.prepare(`UPDATE v2_products SET title=?,description=?,price_minor=?,currency=?,price_on_request=?,sizes_json=?,colour=?,fabric=?,work=?,availability=?,status=?,sort_order=?,cover_asset_id=?,reel_urls_json=?,version=version+1,updated_at=? WHERE id=? AND shop_id=? AND ${FENCE}`).bind(value.title,value.description,value.priceMinor,value.currency,value.priceOnRequest?1:0,JSON.stringify(value.sizes),value.colour,value.fabric,value.work,value.availability,value.status,value.sortOrder,value.gallery.cover,JSON.stringify(value.reelUrls),op.stamp,id,shop.id,...op.args);
  const links=[env.DB.prepare(`DELETE FROM v2_product_media WHERE product_id=? AND ${FENCE}`).bind(id,...op.args),...value.gallery.ids.map((assetId,index)=>env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position) SELECT ?,?,? WHERE ${FENCE}`).bind(id,assetId,index,...op.args))];
- await finish(env,op,[statement,...links]);return{product:(await readProducts(env,shop.id)).find(product=>product.id===id),draftVersion:shop.draft_version+1};
+ await finish(env,op,[statement,...links,...(value.measurements?[measurementStatement(env,shop,op,id,value.measurements)]:[])]);return{product:(await readProducts(env,shop.id)).find(product=>product.id===id),draftVersion:shop.draft_version+1};
 }
 async function saveShop(env,user,shop,data){
  objectKeys(data,['expectedVersion','name','slug','instagramHandle','whatsappNumber','description','logoAssetId','heroAssetId']);positiveVersion(data.expectedVersion);if(data.expectedVersion!==shop.draft_version)fail(409,'Your shop changed. Refresh before saving.','version_conflict');const value=shopView(shop);

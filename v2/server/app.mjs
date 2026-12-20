@@ -7,6 +7,7 @@ import {handleMedia} from './media.mjs';
 import {handleJobs,handleOperator,requireOperator,insights,recordMetric,listSources} from './jobs.mjs';
 import {migrateOwner,bootstrapPreview} from '../migrations/from-v1.mjs';
 import {productFromSource,attachSourceToProduct} from './source-products.mjs';
+import {readOnboarding} from './onboarding.mjs';
 
 export async function handleV2(request,env={}){
  try{
@@ -26,6 +27,7 @@ export async function handleV2(request,env={}){
   if(path==='shops'&&request.method==='POST')return json({shop:await createShop(env,user.id,await readJson(request))},201);
   const match=/^shops\/([^/]+)(?:\/(.*))?$/.exec(path);if(!match)fail(404,'This catalogue action is unavailable.','not_found');
   const shopId=match[1],tail=match[2]||'';await requireMembership(env,user.id,shopId);
+  if(tail==='onboarding'){if(request.method!=='GET')fail(405,'Use GET to read your setup overview.','method_not_allowed');return json({onboarding:await readOnboarding(env,user,shopId)});}
   if(tail==='insights'&&request.method==='GET')return json(await insights(env,shopId));
   const source=/^sources\/([^/]+)\/(product|attach)$/.exec(tail);if(source&&request.method==='POST')return await(source[2]==='attach'?attachSourceToProduct:productFromSource)(request,env,user,shopId,source[1]);
   if(tail==='sources'||tail==='imports'||tail.startsWith('imports/'))return await handleJobs(request,env,user,shopId,tail);

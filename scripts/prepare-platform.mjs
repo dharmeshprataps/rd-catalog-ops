@@ -26,7 +26,11 @@ try {
   catalogue=JSON.parse(await readFile(path.join(sample,'catalogue.json'),'utf8'));
   // User-requested display name for this retained sample. Other shop brands
   // continue to come from their own backend records, never from the renderer.
-  if (String(catalogue.seller?.handle||'').replace(/^@/,'').toLowerCase()==='prateekandchander') catalogue.seller.name='Prateek & Chander';
+  if (String(catalogue.seller?.handle||'').replace(/^@/,'').toLowerCase()==='prateekandchander') {
+    catalogue.seller.name='Prateek & Chander';
+    // Temporary public enquiry destination explicitly supplied by the user.
+    catalogue.seller.whatsappNumber='919454882288';
+  }
 } catch(error) { if(error.code!=='ENOENT')throw error; }
 await rm(path.join(publicRoot,'catalogue.json'),{force:true});
 await writeFile(path.join(hosted,'server/demo-catalogue.mjs'),`// Optional backend demonstration fixture, never a live shop.\nexport const demoCatalogue = ${JSON.stringify(catalogue).replaceAll('<','\\u003c')};\n`);

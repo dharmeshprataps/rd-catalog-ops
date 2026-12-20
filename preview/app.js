@@ -90,19 +90,21 @@ function priceFor(product) {
   return price ? `${price} · confirm with seller` : 'Price on enquiry';
 }
 
-function whatsappLink(product) {
-  if (!isStore) return '';
+function whatsappLink(product, { measurements = false } = {}) {
+  if (isPreview) return '';
   const raw = text(seller.whatsappNumber);
   if (!/^\+?[1-9][0-9]{7,14}$/.test(raw)) return '';
   const title = product ? text(product.title) || 'this product' : `${text(seller.name) || 'your store'} collection`;
-  const url = `${location.origin}/s/${encodeURIComponent(shopSlug)}${product ? `#${encodeURIComponent(text(product.id))}` : ''}`;
-  return `https://wa.me/${raw.replace(/^\+/, '')}?text=${encodeURIComponent(`Hi, I am interested in ${title} ${url}`)}`;
+  const url = new URL(isStore ? `/s/${encodeURIComponent(shopSlug)}` : '/', location.origin);
+  if (product) url.hash = text(product.id);
+  const message = measurements ? `Hi, please share the measurements for ${title}. ${url.href}` : `Hi, I am interested in ${title}. Please share the details. ${url.href}`;
+  return `https://wa.me/${raw.replace(/^\+/, '')}?text=${encodeURIComponent(message)}`;
 }
 
 function contactContent(product) {
   const link = whatsappLink(product);
   if (!link) return node('p', 'contact-unavailable', 'WhatsApp is not configured for this store.');
-  const anchor = node('a', 'button button-whatsapp', product ? 'Enquire on WhatsApp ↗' : 'Chat with the store on WhatsApp ↗');
+  const anchor = node('a', 'button button-whatsapp', product ? 'Enquire on WhatsApp' : 'Chat on WhatsApp');
   anchor.href = link;
   anchor.target = '_blank';
   anchor.rel = 'noopener noreferrer';
@@ -144,6 +146,11 @@ function card(product, index) {
   details.setAttribute('aria-label', `Explore ${text(product.title) || 'this look'}`);
   foot.append(details);
   body.append(foot);
+  if (whatsappLink(product)) {
+    const enquiry = contactContent(product);
+    enquiry.classList.add('product-card-enquiry');
+    body.append(enquiry);
+  }
   article.append(cover, body);
   cover.addEventListener('click', () => openProduct(product, cover));
   details.addEventListener('click', () => openProduct(product, details));
@@ -515,6 +522,24 @@ function observations(product) {
   }
   uncertainty.append(node('p', '', 'Confirm the exact colour, fabric, sizing, included pieces, price and availability directly with the seller.'));
   section.append(uncertainty);
+  return section;
+}
+
+function measurementSection(product) {
+  const section = node('section', 'measurement-section');
+  section.append(node('h3', 'section-title', 'Measurements & fit'));
+  const visual = [['Silhouette', product.design?.silhouette], ['Sleeves', product.design?.sleeves], ['Neckline', product.design?.neckline]].filter(([, value]) => text(value));
+  if (visual.length) {
+    section.append(node('p', 'measurement-source', 'Visual fit notes · inferred from the photographs'));
+    const notes = node('dl', 'measurement-notes');
+    for (const [label, value] of visual) { const row = node('div'); row.append(node('dt', '', label), node('dd', '', text(value))); notes.append(row); }
+    section.append(notes);
+  }
+  const dimensions = node('dl', 'measurement-grid');
+  for (const label of ['Bust', 'Waist', 'Hips', 'Blouse length', 'Skirt length', 'Dupatta length']) { const row = node('div'); row.append(node('dt', '', label), node('dd', '', 'Unconfirmed')); dimensions.append(row); }
+  section.append(dimensions);
+  const link = whatsappLink(product, { measurements: true });
+  if (link) { const ask = node('a', 'button button-outline', 'Ask for measurements'); ask.href = link; ask.target = '_blank'; ask.rel = 'noopener noreferrer'; section.append(ask); }
   return section;
 }
 
@@ -898,11 +923,12 @@ function openProduct(product, trigger) {
   const details = node('div', 'detail-layout');
   details.append(photoSection(product, photosFor(product)), observations(product));
   children.push(details);
+  children.push(measurementSection(product));
   if (isStore) children.push(tryonSection(product));
   content.replaceChildren(...children);
   const contact = $('#product-contact');
-  contact.hidden = !isStore;
-  if (isStore) contact.replaceChildren(contactContent(product));
+  contact.hidden = !whatsappLink(product);
+  if (!contact.hidden) contact.replaceChildren(contactContent(product));
   overlay.hidden = false;
   page.inert = true;
   previousOverflow = document.body.style.overflow;
@@ -953,6 +979,15 @@ $('#clear-filters').addEventListener('click', () => {
   search.focus();
 });
 
+function openLinkedProduct() {
+  if (isPreview) return;
+  let id = ''; try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+  const product = products.find(item => text(item.id) === id);
+  const trigger = [...grid.querySelectorAll('.product-card')].find(item => item.dataset.productId === id)?.querySelector('.cover-button');
+  if (product && trigger) openProduct(product, trigger);
+}
+window.addEventListener('hashchange', openLinkedProduct);
+
 async function init() {
   try {
     if (requestedPreview) {
@@ -990,6 +1025,11 @@ async function init() {
     $('#footer-description').textContent = 'Discover the details. Find your next look.';
     $('#footer-label').textContent = handle ? `@${handle.replace(/^@/, '')}` : 'THE COLLECTION';
     document.querySelector('meta[name="description"]').content = `Explore ${storeName}’s collection through original photographs and films.`;
+    if (whatsappLink()) {
+      document.body.classList.add('has-store-contact');
+      $('#store-contact').replaceChildren(contactContent());
+      $('#store-contact').hidden = false;
+    }
     if (isStore) {
       document.body.classList.add('storefront');
       $('#preview-label').textContent = 'SHOP THE COLLECTION';
@@ -1037,13 +1077,7 @@ async function init() {
     }));
     if (isStore) metrics = createMetricsTracker({shopSlug});
     renderProducts();
-    if (isStore && location.hash) {
-      let id = '';
-      try { id = decodeURIComponent(location.hash.slice(1)); } catch { /* A malformed fragment does not open a product. */ }
-      const product = products.find(item => text(item.id) === id);
-      const trigger = [...grid.querySelectorAll('.product-card')].find(item => item.dataset.productId === id)?.querySelector('.cover-button');
-      if (product && trigger) openProduct(product, trigger);
-    }
+    if (location.hash) openLinkedProduct();
   } catch {
     if (isStore || requestedPreview) {
       $('#hero-title').textContent = requestedPreview ? 'Preview unavailable' : 'Store unavailable';

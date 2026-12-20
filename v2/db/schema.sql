@@ -115,6 +115,12 @@ CREATE TABLE `v2_products` (
 
 CREATE INDEX `v2_products_shop_id_status_sort_order_idx` ON `v2_products` (`shop_id`,`status`,`sort_order`);
 
+CREATE TABLE IF NOT EXISTS `v2_product_measurements` (
+  `product_id` text NOT NULL PRIMARY KEY REFERENCES `v2_products`(`id`) ON DELETE cascade,
+  `data_json` text NOT NULL,
+  `updated_at` text NOT NULL
+);
+
 CREATE TABLE `v2_product_media` (
   `product_id` text NOT NULL REFERENCES `v2_products`(`id`),
   `asset_id` text NOT NULL REFERENCES `v2_assets`(`id`),

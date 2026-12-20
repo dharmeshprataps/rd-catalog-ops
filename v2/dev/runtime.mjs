@@ -10,6 +10,11 @@ export async function localRuntime(directory){
  if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='v2_accounts'").get()){
   database.exec('BEGIN IMMEDIATE');try{database.exec(await readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));database.exec('COMMIT');}catch(error){database.exec('ROLLBACK');database.close();throw error;}
  }
+ // Additive local upgrade matching hosted migration 0012. Existing originals,
+ // accounts and products stay intact when an earlier workspace is reopened.
+ if(!database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='v2_product_measurements'").get()){
+  database.exec('BEGIN IMMEDIATE');try{database.exec("CREATE TABLE v2_product_measurements (product_id text PRIMARY KEY NOT NULL, data_json text NOT NULL, updated_at text NOT NULL, FOREIGN KEY(product_id) REFERENCES v2_products(id) ON UPDATE no action ON DELETE cascade)");database.exec('COMMIT');}catch(error){database.exec('ROLLBACK');database.close();throw error;}
+ }
  const DB={prepare(sql){let args=[];const statement={bind(...values){args=values;return statement;},async first(){return database.prepare(sql).get(...args)||null;},async all(){return{results:database.prepare(sql).all(...args)};},async run(){return statement.sync();},sync(){return{meta:{changes:database.prepare(sql).run(...args).changes}};}};return statement;},async batch(statements){database.exec('BEGIN IMMEDIATE');try{const results=statements.map(statement=>statement.sync());database.exec('COMMIT');return results;}catch(error){database.exec('ROLLBACK');throw error;}}};
  const objectRoot=path.join(directory,'objects');await mkdir(objectRoot,{recursive:true,mode:0o700});
  const objectPath=key=>{if(!/^v2\/[a-f0-9-]{36}\/assets\/[a-f0-9]{64}$/.test(key))throw Error('Unsupported local object key');return path.join(objectRoot,...key.split('/'));};

@@ -47,7 +47,8 @@ export function demoReadModel(catalogue){
     p.reels=(Array.isArray(source.reels)?source.reels:[]).slice(0,12).map(reel=>({url:reelUrl(reel.url),...(fileName(reel.filename)?{filename:reel.filename}:{}),mixedProducts:reel.mixedProducts===true})).filter(reel=>reel.url||reel.filename);
     return p;
   });
-  return{schemaVersion:STOREFRONT_SCHEMA_VERSION,mode:'demo',shop:{slug:'demo',name:text(catalogue.seller?.name,100)||'The collection',instagramHandle:text(catalogue.seller?.handle,30).replace(/^@/,''),description:'Explore the collection through original photographs and films.',whatsappNumber:''},products,capabilities:{tryOn:{available:false,reason:'Try-on is not connected to this read-only demonstration.',requiresSignIn:true,maxPhotoBytes:8*1024*1024}}};
+  const whatsappNumber=text(catalogue.seller?.whatsappNumber,16);
+  return{schemaVersion:STOREFRONT_SCHEMA_VERSION,mode:'demo',shop:{slug:'demo',name:text(catalogue.seller?.name,100)||'The collection',instagramHandle:text(catalogue.seller?.handle,30).replace(/^@/,''),description:'Explore the collection through original photographs and films.',whatsappNumber:/^[1-9]\d{7,14}$/.test(whatsappNumber)?whatsappNumber:''},products,capabilities:{tryOn:{available:false,reason:'Try-on is not connected to this read-only demonstration.',requiresSignIn:true,maxPhotoBytes:8*1024*1024}}};
 }
 export async function shopReadModel(slug,env,{repository=createD1Repository(env.DB),now=Date.now,tryonCapability=getTryonCapability}={}){
   const shop=await repository.getShopBySlug(slug);

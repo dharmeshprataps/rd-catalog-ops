@@ -85,6 +85,13 @@
       "when": 1795717566445,
       "tag": "0011_daffy_rockslide",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797774457185,
+      "tag": "0012_special_killmonger",
+      "breakpoints": true
     }
   ]
 }
