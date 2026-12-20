@@ -1,6 +1,7 @@
 /** Independent v2 HTTP application, mounted beside the existing catalogue. */
 import {json,fail,errorResponse,sameOrigin,readJson,strictObject,textField,first,run,uuid,nowIso} from './core.mjs';
 import {handleAuthRequest,requireUser,requireMembership,resolveUser,createShop,listShops,onboardingDirectory} from './auth.mjs';
+import {handleProductMerge} from './product-merges.mjs';
 import {handleCatalog} from './catalog.mjs';
 import {handleStorefront} from './storefront.mjs';
 import {handleMedia} from './media.mjs';
@@ -44,6 +45,7 @@ export async function handleV2(request,env={}){
    return await handler(request,env,user,shopId,source[1]);
   }
   if(tail==='sources'||tail==='imports'||tail.startsWith('imports/'))return await handleJobs(request,env,user,shopId,tail);
+  if(tail==='product-merges'||tail==='product-merges/preview')return await handleProductMerge(request,env,user,shopId,tail.endsWith('/preview'));
   return await handleCatalog(request,env,user,shopId,tail);
  }catch(error){return errorResponse(error);}
 }
