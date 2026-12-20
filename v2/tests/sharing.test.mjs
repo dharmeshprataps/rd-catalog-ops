@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {productUrl,shareProduct,copyProduct,createProductNavigation} from '../web/sharing.mjs';
+import {productUrl,shareProduct,copyProduct,restoreSampleLink,createProductNavigation} from '../web/sharing.mjs';
 const origin='https://catalog.example',one='a1111111-1111-4111-8111-111111111111',two='b2222222-2222-4222-8222-222222222222',other='c3333333-3333-4333-8333-333333333333';
 
 test('product links are canonical item URLs and reject invalid path, identity and origin input',()=>{
@@ -42,4 +42,24 @@ test('closing a directly opened or reloaded product replaces only the item param
 
 test('unknown item links expose only unavailable state and disposed controllers cannot reopen or navigate',()=>{
  const f=fakeWindow(origin+`/v2/s/my-shop?product=${other}`),changes=[],nav=createProductNavigation({productIds:[one,two],window:f.window,onChange:(id,info)=>changes.push({id,...info})});assert.deepEqual(changes,[{id:null,unavailable:true}]);assert.equal(nav.open(other),false);assert.equal(f.calls.push,0);nav.close();assert.deepEqual(changes.at(-1),{id:null,unavailable:false});nav.open(one);const before=changes.length;nav.dispose();f.window.history.back();assert.equal(changes.length,before);assert.equal(nav.open(two),false);const url=f.window.location.href;nav.close();assert.equal(f.window.location.href,url);
+});
+
+test('retained product links resolve only against the live snapshot and preserve normal navigation',()=>{
+ const sampleId='product-0123456789ab',snapshot={products:[{id:one}],legacyProductIds:{[sampleId]:one}};
+ const original=origin+'/v2/s/my-shop?ref=old#'+sampleId;
+ const f=fakeWindow(original);
+ restoreSampleLink(snapshot,f.window);
+ assert.equal(f.window.location.href, origin+'/v2/s/my-shop?ref=old&product='+one);
+ assert.equal(f.calls.replace,1);
+ assert.equal(f.entries.length,1);
+ for(const aliases of [{}, {[sampleId]:other}, {[sampleId]:'irrelevant'}]){
+  const removed=fakeWindow(original);
+  restoreSampleLink({...snapshot,legacyProductIds:aliases},removed.window);
+  assert.equal(new URL(removed.window.location.href).searchParams.get('product'),'unavailable');
+ }
+ for(const suffix of ['#shop-products','?product='+two+'#'+sampleId]){
+  const canonical=fakeWindow(origin+'/v2/s/my-shop'+suffix);
+  restoreSampleLink(snapshot,canonical.window);
+  assert.equal(canonical.calls.replace,0);
+ }
 });

@@ -94,6 +94,17 @@ export function showManualCopy({ url, title = 'Copy product link' }) {
     return close;
 }
 
+/** Old sample links used a fragment. Only the currently published revision can resolve it. */
+export function restoreSampleLink(storefront, window = globalThis.window) {
+    const url = new URL(window.location.href);
+    const sampleId = url.hash.slice(1);
+    if (!/^product-[a-f0-9]{12}$/.test(sampleId) || url.searchParams.has('product')) return;
+    const id = storefront.legacyProductIds?.[sampleId];
+    url.searchParams.set('product', PRODUCT_ID.test(id || '') && storefront.products.some(p => p.id === id) ? id : 'unavailable');
+    url.hash = '';
+    window.history.replaceState(window.history.state, '', url.href);
+}
+
 /** Product modals use browser history without backing away from an incoming link. */
 export function createProductNavigation({ productIds, onChange, window = globalThis.window }) {
     const allowed = new Set(productIds), owner = crypto.randomUUID();

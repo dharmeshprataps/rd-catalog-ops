@@ -4,6 +4,7 @@ import {fixture,origin} from './helpers.mjs';
 import {png,mp4} from './media-fixtures.mjs';
 import {putAsset,handleMedia} from '../server/media.mjs';
 import {handleCatalog,createProduct} from '../server/catalog.mjs';
+import {publishedEntry} from '../server/catalogue-entry.mjs';
 import {handleStorefront} from '../server/storefront.mjs';
 import {DEFAULT_THEME} from '../server/theme.mjs';
 async function context(t){const f=await fixture(t),{user,shop}=await(await f.signup('owner@example.test',{slug:'test-boutique'})).json();const call=(tail='',method='GET',data)=>handleCatalog(f.request(`/api/v2/shops/${shop.id}${tail?'/'+tail:''}`,{method,data}),f.env,user,shop.id,tail);const version=()=>f.db.prepare('SELECT draft_version FROM v2_shops WHERE id=?').get(shop.id).draft_version;await call('','PATCH',{expectedVersion:version(),whatsappNumber:'919876543210'});const photo=await putAsset(f.env,shop.id,{bytes:png(),provenance:'seller_upload'});const product=(await createProduct(f.env,user,shop.id,{title:'Bridal lehenga',status:'active',media:[{assetId:photo.id}],coverAssetId:photo.id})).product;return{...f,user,shop,photo,product,call,version,public:()=>handleStorefront(new Request(origin+'/api/v2/storefront/test-boutique'),f.env,'test-boutique')};}
@@ -40,4 +41,26 @@ test('publishing validates shop contact, active cover, ready branding and stable
  const f=await context(t);await f.call('','PATCH',{expectedVersion:f.version(),whatsappNumber:''});await assert.rejects(f.call('publish','POST',{expectedVersion:f.version()}),error=>error.code==='missing_shop_details');await f.call('','PATCH',{expectedVersion:f.version(),whatsappNumber:'919876543210'});
  await f.call('products/'+f.product.id,'PATCH',{expectedVersion:1,coverAssetId:null});await assert.rejects(f.call('publish','POST',{expectedVersion:f.version()}),error=>error.code==='missing_cover');await f.call('products/'+f.product.id,'PATCH',{expectedVersion:2,coverAssetId:f.photo.id});await f.call('publish','POST',{expectedVersion:f.version()});
  await assert.rejects(f.call('','PATCH',{expectedVersion:f.version(),slug:'changed-live-address'}),error=>error.code==='published_address');assert.equal((await(await f.public()).json()).storefront.shop.slug,'test-boutique');
+});
+
+test('the main entry follows the bound publication and carries only unambiguous public garment aliases',async t=>{
+ const f=await context(t), other=await(await f.signup('another@example.test')).json();
+ const draft=(await createProduct(f.env,f.user,f.shop.id,{title:'Private piece'})).product;
+ function addReceipt(shopId,sampleId,productId){
+  f.db.prepare("INSERT INTO v2_events(id,shop_id,type,payload_json,created_at) VALUES(?,?,'retained_sample_garment',?,?)")
+   .run(crypto.randomUUID(),shopId,JSON.stringify({sampleId,productId}),new Date().toISOString());
+ }
+ const alias='product-000000000001',shared='product-000000000002';
+ addReceipt(f.shop.id,alias,f.product.id);addReceipt(other.shop.id,alias,draft.id);
+ addReceipt(f.shop.id,shared,f.product.id);addReceipt(f.shop.id,shared,draft.id);
+ addReceipt(f.shop.id,'product-000000000003',draft.id);
+ assert.equal(await publishedEntry(f.env,f.shop.id),null);
+ await f.call('publish','POST',{expectedVersion:f.version()});
+ assert.equal(await publishedEntry(f.env,other.shop.id),null);
+ const entry=await publishedEntry(f.env,f.shop.id);
+ assert.equal(entry.headers.get('location'),'/v2/s/test-boutique');
+ assert.equal(entry.headers.get('cache-control'),'no-store');assert.equal(entry.status,302);
+ const snapshot=(await(await f.public()).json()).storefront;
+ assert.deepEqual(snapshot.legacyProductIds,{[alias]:f.product.id});
+ assert.equal(JSON.stringify(snapshot).includes(draft.id),false);
 });

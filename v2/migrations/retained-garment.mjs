@@ -1,20 +1,23 @@
 // Internal handover of a single audited garment after its original assets have been staged.
 import {changed, fail, first, nowIso, sha256, textField, uuid, validId} from '../server/core.mjs';
+import {measurementData} from '../server/measurements.mjs';
 import {requireMembership} from '../server/auth.mjs';
 
 const receiptType = 'retained_sample_garment';
 const shopFence = 'EXISTS (SELECT 1 FROM v2_shops WHERE id=? AND mutation_token=?)';
 const conflict = () => fail(409, 'The saved garment or its original media changed. Review this handover.', 'handover_conflict');
 
-export async function importRetainedGarment(env, {shopId, accountId}, garment) {
+export async function importRetainedGarment(env, {shopId, accountId, ownerOnly=false}, garment) {
   const shop = await requireMembership(env, accountId, shopId);
-  if (!['owner', 'editor'].includes(shop.membership_role)) fail(403, 'A shop editor is required.', 'handover_forbidden');
+  const permittedRoles = ownerOnly ? ['owner'] : ['owner', 'editor'];
+  if (!permittedRoles.includes(shop.membership_role)) fail(403, 'A shop editor is required.', 'handover_forbidden');
   const {sampleId, requestId, photos, sources} = garment;
   if (!/^product-[a-f0-9]{12}$/.test(sampleId) || !validId(requestId) ||
       !Array.isArray(sources) || !sources.length || sources.length > 12 ||
       !Array.isArray(photos) || !photos.length || photos.length > 24) conflict();
   const title = textField(garment.title, 'garment title', {min:1, max:180});
   const description = textField(garment.description ?? '', 'description', {max:4000});
+  const measurements = measurementData({notes:garment.measurementNotes ?? ''});
   const sourceByKey = new Map();
   for (const source of sources) {
     if (!/^[A-Za-z0-9_-]{5,64}$/.test(source.shortcode) || sourceByKey.has(source.shortcode) ||
@@ -27,7 +30,8 @@ export async function importRetainedGarment(env, {shopId, accountId}, garment) {
       !/^[a-f0-9]{64}$/.test(photo.hash)) || new Set(photos.map(photo => photo.hash)).size !== photos.length) conflict();
 
   const digest = await sha256(JSON.stringify([shopId, sampleId, title, description,
-    sources.map(s => [s.shortcode, s.units, s.videoHash]), photos.map(p => [p.shortcode, p.hash, p.sharedPost])]));
+    sources.map(s => [s.shortcode, s.units, s.videoHash]), photos.map(p => [p.shortcode, p.hash, p.sharedPost]),
+    ...(measurements.notes ? [measurements.notes] : [])]));
   async function priorReceipt() {
     const event = await first(env, 'SELECT type, shop_id, payload_json FROM v2_events WHERE id=?', requestId);
     if (!event) return null;
@@ -64,7 +68,7 @@ export async function importRetainedGarment(env, {shopId, accountId}, garment) {
   const receipt = {sampleId, productId, digest, unitIds};
   // Validate source versions, original attachments and membership in the same transaction as the receipt.
   const claim = env.DB.prepare(`UPDATE v2_shops SET draft_version=draft_version+1,mutation_token=?,updated_at=?
-    WHERE id=? AND draft_version=? AND EXISTS(SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN ('owner','editor'))
+    WHERE id=? AND draft_version=? AND EXISTS(SELECT 1 FROM v2_memberships WHERE shop_id=? AND account_id=? AND role IN (SELECT value FROM json_each(?)))
     AND (SELECT COUNT(*) FROM v2_products WHERE shop_id=?)<500
     AND NOT EXISTS(SELECT 1 FROM v2_events WHERE id=? OR (shop_id=? AND type=? AND json_extract(payload_json,'$.sampleId')=?))
     AND NOT EXISTS(SELECT 1 FROM v2_events e JOIN json_each(e.payload_json,'$.unitIds') u
@@ -76,10 +80,14 @@ export async function importRetainedGarment(env, {shopId, accountId}, garment) {
     AND NOT EXISTS(SELECT 1 FROM json_each(?) k WHERE NOT EXISTS(SELECT 1 FROM v2_assets a
       JOIN v2_source_assets sa ON sa.asset_id=a.id AND sa.source_id=a.source_post_id WHERE a.id=json_extract(k.value,'$.id')
       AND sa.source_id=json_extract(k.value,'$.sourceId') AND a.shop_id=? AND a.validation_status='ready' AND a.provenance='instagram_original'))`)
-    .bind(token, stamp, shopId, shop.draft_version, shopId, accountId, shopId, requestId, shopId, receiptType,
+    .bind(token, stamp, shopId, shop.draft_version, shopId, accountId, JSON.stringify(permittedRoles), shopId, requestId, shopId, receiptType,
       sampleId, shopId, receiptType, JSON.stringify(unitIds), JSON.stringify(links), shopId, JSON.stringify(media), shopId);
   const statements = [claim, env.DB.prepare(`INSERT INTO v2_products(id,shop_id,title,description,status,cover_asset_id,reel_urls_json,created_at,updated_at)
     SELECT ?,?,?,?,'draft',?,?,?,? WHERE ${shopFence}`).bind(productId, shopId, title, description, cover, JSON.stringify(reelUrls), stamp, stamp, ...args)];
+  if (measurements.notes) {
+    statements.push(env.DB.prepare(`INSERT INTO v2_product_measurements(product_id,data_json,updated_at) SELECT ?,?,? WHERE ${shopFence}`)
+      .bind(productId, JSON.stringify(measurements), stamp, ...args));
+  }
   for (const [index, asset] of media.entries()) {
     statements.push(env.DB.prepare(`INSERT INTO v2_product_media(product_id,asset_id,position) SELECT ?,?,? WHERE ${shopFence}`).bind(productId, asset.id, index, ...args));
   }

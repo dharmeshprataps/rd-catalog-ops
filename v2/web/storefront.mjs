@@ -1,5 +1,5 @@
 import { api } from './api.mjs';
-import { shareProduct, copyProduct, showManualCopy, createProductNavigation } from './sharing.mjs';
+import { shareProduct, copyProduct, showManualCopy, restoreSampleLink, createProductNavigation } from './sharing.mjs';
 import { customerMeasurements } from './measurements.mjs';
 import { $, $$, escape, safeUrl, assetUrl, money, icon, emptyState, enableImageFallback } from './dom.mjs';
 const renderCleanups = new WeakMap();
@@ -196,6 +196,7 @@ function openProduct(product, shop, theme, { preview = false, onEvent, onClose, 
 }
 export async function startStorefront(root) { const slug = decodeURIComponent(location.pathname.split('/').filter(Boolean).at(-1)); try {
     const data = await api('/storefront/' + encodeURIComponent(slug));
+    restoreSampleLink(data.storefront);
     document.title = `${data.storefront.shop.name} · The collection`;
     const meta = document.querySelector('meta[name="robots"]');
     if (meta)

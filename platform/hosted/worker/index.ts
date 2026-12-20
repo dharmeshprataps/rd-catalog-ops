@@ -10,6 +10,11 @@ import { handleProspectPreview } from '../server/outreach-prospects.mjs';
 import { handleInsightsRequest } from '../server/insights.mjs';
 import { demoCatalogue } from '../server/demo-catalogue.mjs';
 import { handleV2 } from '../server/v2/server/app.mjs';
+import { publishedEntry } from '../server/v2/server/catalogue-entry.mjs';
+import { requireOperator } from '../server/v2/server/jobs.mjs';
+import { errorResponse } from '../server/v2/server/core.mjs';
+import { handleRetainedHandover } from '../server/v2/migrations/retained-hosted.mjs';
+import { retainedManifest } from '../server/v2/retained-manifest.mjs';
 
 const worker = {
   fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
@@ -32,8 +37,20 @@ const worker = {
         },
       };
     }
-    return runWithConnectorBinding(binding, () => {
+    return runWithConnectorBinding(binding, async () => {
       const path = new URL(request.url).pathname;
+      if (path === '/' && ['GET', 'HEAD'].includes(request.method) && retainedManifest) {
+        try {
+          const entry = await publishedEntry(env, retainedManifest.shopId);
+          if (entry) return entry;
+        } catch (error) { return errorResponse(error); }
+      }
+      if (path === '/api/v2/operator/retained-handover' && request.method === 'POST') {
+        try {
+          await requireOperator(request, env);
+          return await handleRetainedHandover(request, env, retainedManifest);
+        } catch (error) { return errorResponse(error); }
+      }
       if (path === '/api/v2' || path.startsWith('/api/v2/')) return handleV2(request, env);
       // These bounded standard Request handlers own their upload parsing. Do not
       // feed video multipart bodies through React's progressive-action parser.

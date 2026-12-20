@@ -16,6 +16,12 @@ The rebuilt application turns seller photos, videos and accessible Instagram pos
 - Basic seller insights for the last 30 days: visits, product opens, Reel plays and WhatsApp taps, plus catalogue/import health. A WhatsApp tap measures contact intent, not a sent message or sale.
 - An outbound Mac worker for accessible Instagram source collection and complete video validation. Saved sources survive interrupted collection and remain available for review.
 
+## Prateek & Chander sample handover
+
+The main Site address serves the original sample until the bound pilot shop publishes through **Website → Publish**. After that action the main address opens the current seller-managed storefront. A previously shared sample dress link opens its exact product if the seller included it in that publication. An unavailable dress offers a way back to the collection. Restoring an earlier publication restores its set of dress links too.
+
+The handover prepares editable drafts from the audited original photos and videos. Open **Collection** to edit a dress. When a dress has only a group photo, its cover stays empty. The seller can upload an individual photo and select **Make cover**. Saving a title or measurement keeps an unset cover pending. Qualitative fit notes begin as inferred and physical dimensions stay blank until entered. The seller can review the private website before publishing.
+
 ## Start locally
 
 Use Node.js 22.13 or newer; the local adapter and tests use built-in `node:sqlite`. Run these commands from the repository root:

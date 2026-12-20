@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import {auditRetainedSample} from './audit-retained-sample.mjs';
 import {validateLocalVideo} from './lib/instagram.mjs';
 import {localRuntime} from '../v2/dev/runtime.mjs';
+import {publishedEntry} from '../v2/server/catalogue-entry.mjs';
 import {handleV2} from '../v2/server/app.mjs';
 import {importRetainedGarment} from '../v2/migrations/retained-garment.mjs';
 
@@ -73,7 +74,7 @@ try {
   const garments = manifest.products.map(product => {
     const look = catalogue.products.find(p => p.id === product.sampleId);
     const sources = manifest.sources.filter(s => product.sourceUnitIds.some(unit => unit.startsWith(s.id + ':')));
-    return {sampleId:product.sampleId, requestId:product.requestId, title:look.title,
+    return {sampleId:product.sampleId, requestId:product.requestId, title:look.title, measurementNotes:look.design.silhouette || '',
       description:look.design.silhouette ? 'Inferred from the source image: ' + look.design.silhouette : '',
       sources:sources.map(s => ({shortcode:s.id.slice(3), videoHash:s.videoSha256,
         units:product.sourceUnitIds.filter(unit => unit.startsWith(s.id + ':')).map(unit => Number(unit.split(':')[1]))})),
@@ -111,8 +112,12 @@ try {
   }
   const firstId = receipts[0].productId;
   const firstProduct = listed.find(p => p.id === firstId);
+  assert.equal(firstProduct.measurements.notes, garments[0].measurementNotes);
+  assert.equal(firstProduct.measurements.notesSource, 'inferred');
+  assert.ok(Object.values(firstProduct.measurements.values).every(v => v === null));
   const correction = await seller('products/' + firstId, {method:'PATCH', data:{
-    expectedVersion:firstProduct.version, title:'Seller-corrected title', status:'active', media:[{assetId:firstProduct.coverAssetId}]
+    expectedVersion:firstProduct.version, title:'Seller-corrected title', status:'active',
+    measurements:{...firstProduct.measurements,notes:'Seller checked the length.',notesSource:'seller',status:'confirmed',values:{skirtLength:42}}, media:[{assetId:firstProduct.coverAssetId}]
   }});
   for (const [index, garment] of garments.entries()) {
     assert.deepEqual(await importRetainedGarment(env, context, garment), {productId:receipts[index].productId, reused:true});
@@ -122,10 +127,19 @@ try {
   assert.deepEqual(preview.products.map(p => p.id), [firstId]);
   const publicRoute = 'storefront/' + identity.shop.slug;
   await request(publicRoute, {anonymous:true, status:404});
+  assert.equal(await publishedEntry(env, shopId), null);
   const settings = await seller('', {method:'PATCH', data:{expectedVersion:draftVersion, whatsappNumber:'12025550123'}});
   await seller('publish', {method:'POST', data:{expectedVersion:settings.shop.draftVersion}});
   const {storefront} = await request(publicRoute, {anonymous:true});
   assert.deepEqual(storefront.products.map(p => [p.id, p.title]), [[firstId, correction.product.title]]);
+  assert.equal(storefront.products[0].measurements.values.skirtLength,42);
+  assert.equal(storefront.products[0].measurements.notesSource,'seller');
+  assert.deepEqual(storefront.legacyProductIds, {[garments[0].sampleId]:firstId});
+  const entry = await publishedEntry(env, shopId);
+  assert.equal(entry.status, 302);
+  assert.equal(entry.headers.get('location'), '/v2/s/' + identity.shop.slug);
+  assert.equal(entry.headers.get('cache-control'), 'no-store');
+  assert.equal(await publishedEntry(env, randomUUID()), null);
   console.log('Isolated handover passed: 7 distinct drafts, 5 individual covers, 2 covers for review. Replaying all 7 preserved the seller edit. Only the explicitly published product reached the customer.');
 } finally {
   env.close();

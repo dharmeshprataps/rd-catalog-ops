@@ -42,7 +42,16 @@ export async function publishSnapshot(env,user,shop,data,{restore=false}={}){
  if(restore){
   const previous=await first(env,'SELECT * FROM v2_publications WHERE id=? AND shop_id=?',data.publicationId,shop.id);if(!previous)fail(404,'Published version not found.','publication_not_found');
   try{snapshot=JSON.parse(previous.snapshot_json);}catch{fail(503,'That published version could not be restored.','invalid_publication');}restoredFrom=previous.id;
- }else snapshot=await draftSnapshot(env,shop,{requirePublishable:true});
+ }else {
+  snapshot=await draftSnapshot(env,shop,{requirePublishable:true});
+  const aliases=await all(env,`SELECT json_extract(payload_json,'$.sampleId') AS sample_id,
+    MIN(json_extract(payload_json,'$.productId')) AS product_id FROM v2_events
+    WHERE shop_id=? AND type='retained_sample_garment' GROUP BY sample_id
+    HAVING COUNT(DISTINCT json_extract(payload_json,'$.productId'))=1
+      AND product_id IN (SELECT value FROM json_each(?))`,
+    shop.id,JSON.stringify(snapshot.products.map(product=>product.id)));
+  if(aliases.length) snapshot.legacyProductIds=Object.fromEntries(aliases.map(row=>[row.sample_id,row.product_id]));
+ }
  for(const product of snapshot.products)product.measurements=measurementsView(product.measurements);
  const assetIds=snapshotAssetIds(snapshot);
  if(assetIds.length){const ready=await first(env,"SELECT COUNT(*) AS count FROM v2_assets WHERE shop_id=? AND validation_status='ready' AND id IN(SELECT value FROM json_each(?))",shop.id,JSON.stringify(assetIds));if(ready.count!==assetIds.length)fail(409,'Some selected media became unavailable. Refresh before publishing.','media_changed');}
