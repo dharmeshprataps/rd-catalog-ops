@@ -21,16 +21,22 @@ export function isLehengaBoutique(bio) {
 export async function qualify(profile,search) {
   const {handle,bio,links,multipleLinks}=profile;
   if(profile.noDM||noDM.test(bio))return 'exclude: no DMs';
-  if(multipleLinks||links.some(url=>!isSocial(url)))return 'review: external or additional bio links';
-  const city=bio.match(locations)?.[0];
-  if(!isLehengaBoutique(bio))return 'review: retail category or location unclear';
-  if(!/whats\s*app|\bdm\b/i.test(bio)&&!links.some(u=>/wa\.me|whatsapp\.com/.test(u)))return 'review: ordering channel unclear';
+  const evidence = [bio,profile.postDescriptions].filter(Boolean).join(' ');
+  const city = evidence.match(locations)?.[0];
+  if (!isLehengaBoutique(evidence)) return 'review: retail category or location unclear';
   const name=handle.replace(/[._]/g,' ');
   const urls=await search(name+' '+city+' '+handle+' lehenga boutique official website');
+  const merchantName = handle.replace(/[^a-z0-9]/gi,'').toLowerCase();
+  const external = links.filter(url => !isSocial(url));
+  if (external.some(url => {
+    const host = new URL(url).hostname.replace(/^www\./,'').split('.')[0];
+    return host.replace(/-/g,'') === merchantName;
+  })) return 'exclude: merchant website linked';
   if(!urls?.length)return 'hold: website search unavailable or empty';
   // A social-only result set needs an exact match to the seller. Any business site or
   // directory result goes to review rather than guessing who owns the domain.
   const match=urls.some(u=>{try{const v=new URL(u);return /^(www\.)?instagram\.com$/.test(v.hostname)&&v.pathname.toLowerCase().replace(/^\/|\/$/g,'')===handle;}catch{return false;}});
+  if (multipleLinks || external.length) return 'review: verify linked destinations for merchant website';
   if(!match||urls.some(u=>!isSocial(u)))return 'review: website evidence ambiguous';
   return 'eligible: no standalone site found';
 }
@@ -42,7 +48,7 @@ async function localSearch(query){
   } catch{return null;}
 }
 async function main(){
-  const {values}=parseArgs({options:{limit:{type:'string',default:'50'},send:{type:'boolean'},dismiss:{type:'boolean'},help:{type:'boolean'}}});
+  const {values}=parseArgs({options:{handles:{type:'string',multiple:true},limit:{type:'string',default:'50'},send:{type:'boolean'},dismiss:{type:'boolean'},help:{type:'boolean'}}});
   if(values.help){console.log('outreach:discover -- [--limit 50] [--send] [--dismiss]. Limit counts distinct identified lehenga boutiques. Default records decisions only.');return;}
   const limit=Number(values.limit);if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('Use a limit from 1 to 100.');
   const root=fileURLToPath(new URL('../',import.meta.url)),dir=path.join(root,'workspace/outreach'),journal=path.join(dir,'recommendations.jsonl');
@@ -63,9 +69,10 @@ async function main(){
     const home=await context.newPage(),profile=await context.newPage();
     home.setDefaultTimeout(12000);profile.setDefaultTimeout(10000);
     await home.goto('https://www.instagram.com/');
+    const seeds = (values.handles || []).map(handle => ({handle,post:null}));
     let previousTail, unchanged = 0;
     while (count < limit && unchanged < 5) {
-      const candidates=await readFeed(home);
+      const candidates=seeds.length ? seeds.splice(0) : await readFeed(home);
       for(const candidate of candidates){
         const {handle,post}=candidate;if(count>=limit||seen.has(handle))continue;
         seen.add(handle);
@@ -73,7 +80,7 @@ async function main(){
         if(skipped.has(handle)||receipts.has(key+'.intro.json')||receipts.has(key+'.json'))continue;
         const info=await inspectProfile(profile,handle);
         inspected++;
-        if (!isLehengaBoutique(info.bio)) continue;
+        if (!isLehengaBoutique([info.bio,info.postDescriptions].join(' '))) continue;
         count++;
         const decision=await qualify(info,localSearch);
         const record={handle,post,decision,at:new Date().toISOString(),dm:'not sent'};
@@ -88,7 +95,7 @@ async function main(){
           record.dm=await sendIntroductionDM({root,profile:{handle,url:profile.url()},requireEmptyThread:true,launch});
           await save();if(record.dm==='submitted')sent++;
         }
-        if(values.dismiss&&(decision.startsWith('exclude:')||record.dm==='submitted')){
+        if(post&&values.dismiss&&(decision.startsWith('exclude:')||record.dm==='submitted')){
           record.feedback=await dismissPost(home,candidate);await save();
         }
         console.log(handle,decision,record.dm);

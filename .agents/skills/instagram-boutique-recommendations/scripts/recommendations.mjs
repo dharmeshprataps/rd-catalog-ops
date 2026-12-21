@@ -49,5 +49,8 @@ export async function inspectProfile(page, handle) {
       return /^https?:$/.test(parsed.protocol) && parsed.hostname!=='www.instagram.com' ? [parsed.origin+parsed.pathname] : [];
     } catch { return []; }
   }));
-  return {handle,bio,links:[...new Set(links)],noDM:/\bno\s+d[mM][’']?s?\b/i.test(bio),multipleLinks:/and \d+ more/i.test(bio)};
+  const postDescriptions = await main.locator('a[href] img[alt]').evaluateAll((images, owner) =>
+    images.filter(image => image.closest('a').pathname.startsWith('/' + owner + '/'))
+      .slice(0, 9).map(image => image.alt).join(' '), handle);
+  return {handle,bio,postDescriptions,links:[...new Set(links)],noDM:/\bno\s+d[mM][’']?s?\b/i.test(bio),multipleLinks:/and \d+ more/i.test(bio)};
 }
