@@ -22,3 +22,11 @@ test('the batch target counts only profiles with lehenga, retail and location ev
     assert.equal(isLehengaBoutique(bio), false);
   }
 });
+
+test('all-boutique outreach accepts any website status and honors opt-outs', async () => {
+  const noSearch = () => assert.fail('unexpected website check');
+  for (const links of [[], ['https://testboutique.com']]) {
+    assert.match(await qualify({...p, links}, noSearch, {allBoutiques:true}), /^eligible/);
+  }
+  assert.match(await qualify({...p,noDM:true}, noSearch, {allBoutiques:true}), /^exclude/);
+});
