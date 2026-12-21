@@ -14,12 +14,16 @@ function isSocial(url) {
   try { const host=new URL(url).hostname;return socialDomains.some(d=>host===d||host.endsWith('.'+d)); }
   catch {return false;}
 }
+export function isLehengaBoutique(bio) {
+  return locations.test(bio) && /leh[ae]ng[ae]|lengha/i.test(bio) && /\b(?:orders?|boutique|store|shop|showroom)\b/i.test(bio);
+}
+
 export async function qualify(profile,search) {
   const {handle,bio,links,multipleLinks}=profile;
   if(profile.noDM||noDM.test(bio))return 'exclude: no DMs';
   if(multipleLinks||links.some(url=>!isSocial(url)))return 'review: external or additional bio links';
   const city=bio.match(locations)?.[0];
-  if(!city||!/leh[ae]ng[ae]|lengha/i.test(bio)||!/order|boutique|store|shop/i.test(bio))return 'review: retail category or location unclear';
+  if(!isLehengaBoutique(bio))return 'review: retail category or location unclear';
   if(!/whats\s*app|\bdm\b/i.test(bio)&&!links.some(u=>/wa\.me|whatsapp\.com/.test(u)))return 'review: ordering channel unclear';
   const name=handle.replace(/[._]/g,' ');
   const urls=await search(name+' '+city+' '+handle+' lehenga boutique official website');
@@ -39,7 +43,7 @@ async function localSearch(query){
 }
 async function main(){
   const {values}=parseArgs({options:{limit:{type:'string',default:'50'},send:{type:'boolean'},dismiss:{type:'boolean'},help:{type:'boolean'}}});
-  if(values.help){console.log('outreach:discover -- [--limit 50] [--send] [--dismiss]. Limit counts profiles screened. Default records decisions only.');return;}
+  if(values.help){console.log('outreach:discover -- [--limit 50] [--send] [--dismiss]. Limit counts distinct identified lehenga boutiques. Default records decisions only.');return;}
   const limit=Number(values.limit);if(!Number.isInteger(limit)||limit<1||limit>100)throw Error('Use a limit from 1 to 100.');
   const root=fileURLToPath(new URL('../',import.meta.url)),dir=path.join(root,'workspace/outreach'),journal=path.join(dir,'recommendations.jsonl');
   await mkdir(dir,{recursive:true,mode:0o700});
@@ -53,21 +57,24 @@ async function main(){
     const code="import csv,json,sys; rows=csv.DictReader(open(sys.argv[1],encoding='utf-8-sig')); print(json.dumps([r['Instagram handle'] for r in rows if r.get('Future outreach','').startswith('Exclude') or r.get('First DM','').startswith('Sent')]))";
     for(const handle of JSON.parse(execFileSync('python3',['-c',code,path.join(trackerRoot,file)],{encoding:'utf8'})))skipped.add(handle);
   }
-  const seen=new Set();let count=0,sent=0;
+  const seen=new Set();let count=0,sent=0,inspected=0;
   const context=await openSession();
   try{
     const home=await context.newPage(),profile=await context.newPage();
     home.setDefaultTimeout(12000);profile.setDefaultTimeout(10000);
     await home.goto('https://www.instagram.com/');
-    for(let screen=0,stale=0;count<limit&&screen<limit+5&&stale<3;screen++){
-      const candidates=await readFeed(home);let fresh=false;
+    let previousTail, unchanged = 0;
+    while (count < limit && unchanged < 5) {
+      const candidates=await readFeed(home);
       for(const candidate of candidates){
         const {handle,post}=candidate;if(count>=limit||seen.has(handle))continue;
-        seen.add(handle);fresh=true;
+        seen.add(handle);
         const key=createHash('sha256').update(new URL(PUBLIC_DEMO).origin+':'+handle).digest('hex');
         if(skipped.has(handle)||receipts.has(key+'.intro.json')||receipts.has(key+'.json'))continue;
-        count++;
         const info=await inspectProfile(profile,handle);
+        inspected++;
+        if (!isLehengaBoutique(info.bio)) continue;
+        count++;
         const decision=await qualify(info,localSearch);
         const record={handle,post,decision,at:new Date().toISOString(),dm:'not sent'};
         const save=()=>appendFile(journal,JSON.stringify(record)+'\n',{mode:0o600});
@@ -86,10 +93,18 @@ async function main(){
         }
         console.log(handle,decision,record.dm);
       }
-      stale=fresh?0:stale+1;
-      if(count<limit){await home.mouse.wheel(0,1800);await home.waitForTimeout(900);}
+      if (count >= limit) break;
+      const cards = home.getByRole('article');
+      const last = cards.last();
+      if (await last.count()) await last.scrollIntoViewIfNeeded();
+      const tail = await last.locator('a[href]').evaluateAll(links =>
+        links.map(link => link.pathname).find(href => /\/(?:p|reel)\/[\w-]+\/?$/.test(href)));
+      unchanged = tail === previousTail ? unchanged + 1 : 0;
+      previousTail = tail;
+      await home.mouse.wheel(0, 1000);
+      await home.waitForTimeout(2000);
     }
-    console.log({screened:count,submitted:sent});
+    console.log({inspected, boutiquesScreened:count, submitted:sent, stop:count===limit ? "target reached" : "feed stopped advancing"});
   }finally{await context.close();}
 }
 if(process.argv[1]&&pathToFileURL(path.resolve(process.argv[1])).href===import.meta.url)main().catch(e=>{console.error(e.message);process.exitCode=1;});
