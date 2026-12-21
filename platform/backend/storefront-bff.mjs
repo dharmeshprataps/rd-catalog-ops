@@ -39,10 +39,17 @@ function publishedProduct(row){
   return p;
 }
 /** Legacy sample is an explicit backend demo fixture, never a live tenant database. */
-export function demoReadModel(catalogue){
+const DEMO_FIT_EXAMPLES = [
+  {bust:34, waist:28, hips:38, blouseLength:15, skirtLength:42, dupattaLength:90},
+  {bust:36, waist:30, hips:40, blouseLength:15.5, skirtLength:43, dupattaLength:94},
+  {bust:38, waist:32, hips:42, blouseLength:16, skirtLength:44, dupattaLength:96}
+];
+
+export function demoReadModel(catalogue, {includeExampleMeasurements = false} = {}) {
   if(!catalogue||!Array.isArray(catalogue.products)||catalogue.products.length>MAX_PRODUCTS)throw error(404,'The demonstration is unavailable.');
-  const products=catalogue.products.map(source=>{
+  const products=catalogue.products.map((source,index)=>{
     const p=productBase(source);
+    if (includeExampleMeasurements) p.exampleMeasurementsInches = DEMO_FIT_EXAMPLES[index % DEMO_FIT_EXAMPLES.length];
     p.photos=(Array.isArray(source.photos)?source.photos:[]).slice(0,24).map(photo=>({filename:fileName(photo.filename)})).filter(photo=>photo.filename);
     p.reels=(Array.isArray(source.reels)?source.reels:[]).slice(0,12).map(reel=>({url:reelUrl(reel.url),...(fileName(reel.filename)?{filename:reel.filename}:{}),mixedProducts:reel.mixedProducts===true})).filter(reel=>reel.url||reel.filename);
     return p;
@@ -69,7 +76,7 @@ export async function handleStorefrontRequest(request,env={},options={}){
   try{
     if(!['GET','HEAD'].includes(request.method))return new Response(JSON.stringify({error:'This storefront API is read-only.'}),{status:405,headers:{...headers,allow:'GET, HEAD'}});
     const url=new URL(request.url);let result;
-    if(url.pathname==='/api/storefront/v1/demo')result=demoReadModel(options.demoCatalogue);
+    if(url.pathname==='/api/storefront/v1/demo')result=demoReadModel(options.demoCatalogue, {includeExampleMeasurements:url.searchParams.get('measurements')==='example'});
     else{
       const match=/^\/api\/storefront\/v1\/shops\/([a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9]))\/?$/.exec(url.pathname);
       if(!match)throw error(404,'Storefront API route not found.');

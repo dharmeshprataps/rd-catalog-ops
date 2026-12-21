@@ -68,3 +68,18 @@ test('demo enquiry contact is explicitly configured data and never a default for
  fixture.seller.whatsappNumber='919876543210';const model=demoReadModel(fixture);validateStorefront(model,{mode:'demo'});assert.equal(model.shop.whatsappNumber,'919876543210');
  fixture.seller.whatsappNumber='https://wa.me/not-a-number';assert.equal(demoReadModel(fixture).shop.whatsappNumber,'');
 });
+
+test('fictional dimensions are opt-in and confined to the public sample response', async()=>{
+ const demoCatalogue={seller:{name:'Demo'},products:[{id:'dress',title:'A dress'}]};
+ const demo=await (await handleStorefrontRequest(request('demo?measurements=example'),{},{demoCatalogue})).json();
+ validateStorefront(demo,{mode:'demo'});
+ const example=demo.products[0].exampleMeasurementsInches;
+ assert.deepEqual(Object.keys(example).sort(),['blouseLength','bust','dupattaLength','hips','skirtLength','waist']);
+ assert.ok(Object.values(example).every(n=>Number.isFinite(n)&&n>0));
+ assert.equal(demoReadModel(demoCatalogue).products[0].exampleMeasurementsInches,undefined);
+ const response=await handleStorefrontRequest(request('shops/test-shop?measurements=example'),{},fixture().options);
+ const live=await response.json();
+ assert.equal(live.products[0].exampleMeasurementsInches,undefined);
+ live.products[0].exampleMeasurementsInches=example;
+ assert.throws(()=>validateStorefront(live,{mode:'shop',slug:'test-shop'}));
+});

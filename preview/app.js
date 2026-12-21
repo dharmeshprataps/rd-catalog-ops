@@ -152,8 +152,10 @@ function card(product, index) {
     body.append(enquiry);
   }
   article.append(cover, body);
-  cover.addEventListener('click', () => openProduct(product, cover));
-  details.addEventListener('click', () => openProduct(product, details));
+  article.addEventListener('click', event => {
+    if (event.target.closest('a')) return;
+    openProduct(product, event.target.closest('button') || details);
+  });
   return article;
 }
 
@@ -536,7 +538,14 @@ function measurementSection(product) {
     section.append(notes);
   }
   const dimensions = node('dl', 'measurement-grid');
-  for (const label of ['Bust', 'Waist', 'Hips', 'Blouse length', 'Skirt length', 'Dupatta length']) { const row = node('div'); row.append(node('dt', '', label), node('dd', '', 'Unconfirmed')); dimensions.append(row); }
+  const example = product.exampleMeasurementsInches;
+  if (example) section.append(node('p', 'measurement-source', 'Example measurements · fictional values for this demo, in inches.'));
+  const fields = {bust:'Bust', waist:'Waist', hips:'Hips', blouseLength:'Blouse length', skirtLength:'Skirt length', dupattaLength:'Dupatta length'};
+  for (const [key, label] of Object.entries(fields)) {
+    const row = node('div');
+    row.append(node('dt', '', label), node('dd', '', example ? `${example[key]} in` : 'Unconfirmed'));
+    dimensions.append(row);
+  }
   section.append(dimensions);
   const link = whatsappLink(product, { measurements: true });
   if (link) { const ask = node('a', 'button button-outline', 'Ask for measurements'); ask.href = link; ask.target = '_blank'; ask.rel = 'noopener noreferrer'; section.append(ask); }
@@ -997,7 +1006,7 @@ async function init() {
       $('#hero-description').textContent = 'Loading the photographs and films.';
     }
     if (!validStorefrontRoute) throw new Error('Unknown storefront route');
-    const endpoint = isPreview ? `/api/storefront/v1/previews/${previewToken}` : isStore ? `/api/storefront/v1/shops/${encodeURIComponent(shopSlug)}` : '/api/storefront/v1/demo';
+    const endpoint = isPreview ? `/api/storefront/v1/previews/${previewToken}` : isStore ? `/api/storefront/v1/shops/${encodeURIComponent(shopSlug)}` : '/api/storefront/v1/demo?measurements=example';
     const response = await fetch(endpoint, { method: 'GET', credentials: 'omit', mode: 'same-origin', redirect: 'error' });
     // Validate the entire read model before any server data reaches the fixed UI.
     const catalogue = await readStorefrontResponse(response, { mode: isPreview ? 'preview' : isStore ? 'shop' : 'demo', slug: shopSlug, previewToken });
@@ -1068,6 +1077,11 @@ async function init() {
       hero.src = photoSource(photosFor(heroProduct)[0]);
       hero.alt = text(heroProduct.title) || 'Outfit from the sample collection';
       hero.hidden = false;
+      const heroButton = node('button', 'hero-product-target');
+      heroButton.type = 'button';
+      heroButton.setAttribute('aria-label', `View ${heroProduct.title}`);
+      heroButton.addEventListener('click', () => openProduct(heroProduct, heroButton));
+      hero.parentElement.append(heroButton);
     }
     const colours = [...new Set(products.map(product => text(product.design?.colour)).filter(Boolean))].sort((a, b) => a.localeCompare(b));
     colourFilter.append(...colours.map(colour => {
