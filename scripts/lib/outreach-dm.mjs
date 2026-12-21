@@ -27,7 +27,7 @@ async function writeExclusive(file, data) {
   } finally { await fd.close(); }
 }
 
-async function openSession() {
+export async function openSession() {
   const runtime = DEFAULT_INSTAGRAM_RUNTIME;
   try {
     const {chromium} = await import(pathToFileURL(path.join(runtime, 'node_modules/playwright/index.mjs')).href);
@@ -46,9 +46,9 @@ export function introductionDraft() {
   return `Hi! Apni boutique ka catalogue ek link mein share kijiye. Pehla mahina ₹99, phir ₹149/month. Customer dress ki photos aur Reel dekhkar usi dress ke baare mein WhatsApp kar sakta hai.\n\nPhone pe sample dekhiye: ${PUBLIC_DEMO}\n\nAapke Instagram ki dresses ka preview bana ke bhejun?`;
 }
 
-export function sendIntroductionDM({root, profile, launch = openSession}) {
+export function sendIntroductionDM({root, profile, launch = openSession, requireEmptyThread = false}) {
   return sendMessage({root, profileUrl:profile.url, handle:profile.handle, outreachDraft:introductionDraft(),
-    previewUrl:PUBLIC_DEMO, introduction:true, launch});
+    previewUrl:PUBLIC_DEMO, introduction:true, requireEmptyThread, launch});
 }
 
 export async function sendCatalogueDM({root, result, launch = openSession}) {
@@ -60,7 +60,7 @@ export async function sendCatalogueDM({root, result, launch = openSession}) {
   return sendMessage({root, profileUrl:prospect.profileUrl, handle, outreachDraft, previewUrl, prospectId:prospect.id, launch});
 }
 
-async function sendMessage({root, profileUrl, handle, outreachDraft, previewUrl, prospectId, introduction = false, launch}) {
+async function sendMessage({root, profileUrl, handle, outreachDraft, previewUrl, prospectId, introduction = false, requireEmptyThread = false, launch}) {
   if (profileHandle(profileUrl) !== handle) throw new Error('Recipient mismatch.');
   const directory = path.join(root, 'workspace', 'outreach', 'dm');
   const key = createHash('sha256').update(new URL(previewUrl).origin + ':' + handle).digest('hex');
@@ -78,11 +78,15 @@ async function sendMessage({root, profileUrl, handle, outreachDraft, previewUrl,
     await page.goto(profileUrl, {waitUntil:'domcontentloaded', timeout:30000});
     if (profileHandle(page.url()) !== handle) throw new Error('Unexpected profile.');
     await page.getByRole('main').getByRole('button', {name:'Message', exact:true}).click();
-    await page.waitForURL(threadUrl, {timeout:12000});
+    if (requireEmptyThread) {
+      const own=page.getByRole('link',{name:"rd.ai.studio's profile picture",exact:true}).first();
+      if (profileHandle(new URL(await own.getAttribute('href'),page.url()).href)!=='rd.ai.studio') throw new Error('Unverified sender.');
+      await page.getByRole('link',{name:'Open the profile page of '+handle,exact:true}).waitFor();
+    } else await page.waitForURL(threadUrl, {timeout:12000});
     const destination = page.url();
     const main = page.getByRole('main');
     const header = main.locator('header, [role="banner"]');
-    const recipient = header.locator('a:visible');
+    const recipient = requireEmptyThread ? page.getByRole('link',{name:'Open the profile page of '+handle,exact:true}) : header.locator('a:visible');
     const verifyRecipient = async () => {
       const links = await recipient.evaluateAll(nodes => nodes.map(a => a.href));
       const handles = new Set(links.flatMap(href => {
@@ -92,13 +96,22 @@ async function sendMessage({root, profileUrl, handle, outreachDraft, previewUrl,
     };
     await recipient.first().waitFor();
     await verifyRecipient();
-    const composer = main.getByRole('textbox', {name:/message/i});
+    const conversation=requireEmptyThread ? page.locator('div').filter({has:recipient}).filter({has:page.getByRole('textbox')}).last() : main;
+    const composer = requireEmptyThread ? conversation.getByRole('textbox') : main.getByRole('textbox', {name:/message/i});
     await composer.waitFor();
     if ((await composer.evaluate(el => el.value ?? el.textContent)).trim()) throw new Error('Existing draft.');
-    const echoed = main.getByText(outreachDraft, {exact:true});
+    if (requireEmptyThread) {
+      const viewProfile = conversation.getByRole('link', {name:'View profile', exact:true});
+      await viewProfile.waitFor();
+      if (profileHandle(new URL(await viewProfile.getAttribute('href'), page.url()).href) !== handle ||
+          await conversation.locator('article, [role="article"], [role="row"], [aria-label="Message actions"]').count()) {
+        throw new Error('Conversation has history or cannot be verified empty.');
+      }
+    }
+    const echoed = conversation.getByText(outreachDraft, {exact:true});
     if (await echoed.count()) throw uncertain();
     await composer.fill(outreachDraft);
-    const send = main.getByRole('button', {name:'Send', exact:true});
+    const send = conversation.getByRole('button', {name:'Send', exact:true});
     await send.waitFor();
     await verifyRecipient();
     const record = {prospectId, attemptedAt:new Date().toISOString()};

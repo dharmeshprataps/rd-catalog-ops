@@ -37,6 +37,8 @@ export async function inspectProfile(page, handle) {
   await page.goto('https://www.instagram.com/'+handle+'/');
   const main=page.getByRole('main');
   await main.getByRole('heading',{name:handle,exact:true}).waitFor({timeout:8000});
+  const more=main.locator('header').getByRole('button',{name:'more',exact:true});
+  if(await more.count()===1 && await more.isVisible()) await more.click();
   const bio=await main.locator('header').innerText({timeout:5000});
   const links=await main.locator('header a[href]').evaluateAll(nodes=>nodes.flatMap(a=>{
     const url=new URL(a.href);
