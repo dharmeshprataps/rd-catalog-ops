@@ -161,7 +161,11 @@ function navigate(view, { force = false } = {}) {
   if (view === 'shop') fillShop();
   if (view === 'insights') openSellerInsights({ shopSlug: state.shop.slug });
   window.scrollTo({ top: 0, behavior: 'instant' });
-  $('#main').focus({ preventScroll: true });
+  const heading = document.querySelector(`#${view}-screen h1`) || document.querySelector(`#${view}-screen`);
+  if (heading) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
 }
 function showSignIn(message = '') {
   show('#loading-screen', false);
@@ -321,8 +325,15 @@ function initializeWorkspace() {
   loadProfileImports();
   loadSavedSources();
 }
+function placeImportButton(compact) {
+  const entry = $('.instagram-entry');
+  const host = compact ? $('.collection-tools') : entry;
+  const button = $('#open-instagram-import');
+  if (button.parentElement !== host) host.append(button);
+  entry.hidden = compact;
+}
 function clearSavedSources() {
-  savedPosts=[]; sourcesReady=false; $('.instagram-entry').classList.remove('compact');
+  savedPosts=[]; sourcesReady=false; placeImportButton(false);
   $('#saved-source-grid').replaceChildren();
   $('#saved-sources').open = false;
   show('#saved-sources', false);
@@ -351,7 +362,7 @@ async function loadSavedSources() {
     if (version !== workspaceVersion || !state.user) return;
     if (!Array.isArray(data.sources) || data.sources.length > 100 || !data.summary) throw new Error('Saved content could not be read. Please refresh.');
     const sources = data.sources, summary = data.summary;
-    savedPosts=sources; sourcesReady=true; $('.instagram-entry').classList.toggle('compact',sources.length>0); renderProfileImport(); renderProducts(); recoverFailedCaptures();
+    savedPosts=sources; sourcesReady=true; placeImportButton(sources.length > 0); renderProfileImport(); renderProducts(); recoverFailedCaptures();
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
     setText('#saved-source-count', `${count(summary.captured)} posts`);
     setText('#saved-source-summary', `${count(summary.captured)} posts · ${count(summary.photos)} photos · ${count(summary.videos)} videos saved to this shop.`);

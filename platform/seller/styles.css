@@ -26,3 +26,18 @@
 #publish-phone{max-width:min(90vw,26rem);border:1px solid #ddd2ca;border-radius:12px;padding:1.4rem}
 #publish-phone::backdrop{background:#21191c80}
 #loading-screen::after,#collection-loading::after{content:"";display:block;margin:1rem auto;height:3.5rem;width:85%;border-radius:.5rem;background:linear-gradient(90deg,#f0eae5,#faf7f4,#f0eae5)}
+
+#workspace [tabindex="-1"]:focus{outline:none}
+.collection-tools>#open-instagram-import{flex:none;min-height:44px}
+@media(max-width:740px){
+  .header:has(.account-controls:not([hidden])){min-height:56px;margin-bottom:12px;padding-bottom:0}
+  .section-heading.collection-heading{margin:14px 0 12px}
+  .collection-heading h1{font-size:31px;line-height:1.12;margin:4px 0}
+  .collection-heading .eyebrow{margin:0}
+  .collection-tools{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;padding-bottom:0;border:0;margin-bottom:12px}
+  .collection-tools .segmented{grid-column:1/-1;margin:0}
+  .collection-tools .search{grid-column:1/-1;margin:0;width:100%;min-width:0}
+  .collection-tools:has(>#open-instagram-import) .search{grid-column:1}
+  .collection-tools .search input{min-width:0}
+  .collection-tools>#open-instagram-import{margin:0;padding:8px 12px;font-size:12px}
+}
