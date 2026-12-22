@@ -113,6 +113,10 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
     const batch=await readPrivate(batchFile,8*1024*1024);if(batch.id!==receipt.batchId)throw safeError();
     const trustedPhotos=new Map((batch.sourcePosts||[]).flatMap(post=>(post.images||[]).filter(cleanSourcePhoto).map(photo=>[photo.filename,photo])));
     const plan=buildIntakePlan(batch,{shopSlug:receipt.shopSlug,maxProducts:400});
+    if (receipt.retry) {
+      const result={galleryVersion:1,plan,files:[],bindings:[],mediaWarning:false};
+      await privateJSON(resultFile(receipt.id),result);receipt.resultHash=hash(JSON.stringify(result));receipt.uploaded={};receipt.phase='upload-pending';await save(receipt);return result;
+    }
     const itemMap=new Map(batch.items.map(item=>[item.id||item.slug,item]));
     const descriptors=new Map(),bindings=[];let totalBytes=0,mediaWarning=false;
     const add=async(filename,kind)=>{if(!filename){if(kind==='photo')mediaWarning=true;return null;}const evidence=trustedPhotos.get(filename);if(kind==='photo'&&!cleanSourcePhoto(evidence)){mediaWarning=true;return null;}if(descriptors.has(filename))return descriptors.get(filename).assetKey;if(descriptors.size>=100){mediaWarning=true;return null;}let bytes,type;try{({bytes,type}=await readAsset(receipt.batchId,filename));}catch{mediaWarning=true;return null;}if(type.kind!==kind||totalBytes+bytes.length>250*1024*1024){mediaWarning=true;return null;}if(evidence?.sha256&&hash(bytes)!==evidence.sha256)throw safeError();totalBytes+=bytes.length;const assetKey=stableUUID(`${receipt.id}:${filename}`);descriptors.set(filename,{filename,kind,mimeType:type.mime,size:bytes.length,sha256:hash(bytes),assetKey,...(kind==='photo'?{photoOrigin:evidence.origin}:{})});return assetKey;};
@@ -191,14 +195,32 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
     // A restart is never permission to resubmit an uncertain account-backed analysis.
     return fail(receipt,'worker-interrupted');
   };
+  async function analyzeSavedPost(job, receipt) {
+    if (!UUID.test(job.retry.jobId) || canonicalInstagramUrl(job.retry.url)!==job.retry.url) throw safeError();
+    const originalId='instagram-bridge-'+job.retry.jobId.replaceAll('-','');
+    const original=await readPrivate(path.join(root,'workspace','batches',originalId,'batch.json'),8*1024*1024);
+    const post=original.sourcePosts.find(item=>item.url===job.retry.url && item.status==='captured');
+    if (!post || !post.images.some(cleanSourcePhoto)) throw Error('Saved image unavailable for analysis.');
+    const directory=path.join(root,'workspace','batches',receipt.batchId);
+    await mkdir(path.join(directory,'media'),{recursive:true,mode:0o700});
+    const images=post.images.filter(cleanSourcePhoto).slice(0,4);
+    for (const image of images) {
+      const {bytes}=await readAsset(originalId,image.filename);
+      if (image.sha256 && hash(bytes)!==image.sha256) throw safeError();
+      const file=await open(path.join(directory,'media',image.filename),'wx',0o600);
+      try { await file.writeFile(bytes); } finally { await file.close(); }
+    }
+    await privateJSON(path.join(directory,'batch.json'),{id:receipt.batchId,seller:original.seller,collection:original.collection,items:[],sourcePosts:[{...post,images,video:null}],status:'imported',analysis:{status:'pending'}},true);
+    return pipeline.startAnalyze({batchId:receipt.batchId});
+  }
   const processClaim=async(raw)=>{
     const job=validateClaim(raw),existing=await load(job.id).catch(cause=>{if(cause.code==='ENOENT')return null;throw cause;});
     if(existing){if(existing.requestId!==job.requestId||existing.claimToken!==job.claimToken)throw safeError();return resume(existing);}
-    const receipt={version:1,id:job.id,origin:config.origin,claimToken:job.claimToken,requestId:job.requestId,shopSlug:job.shopSlug,profileUrl:job.profileUrl,limit:job.limit,batchId:`instagram-bridge-${job.id.toLowerCase().replaceAll('-','')}`,phase:'fenced',createdAt:stamp()};
+    const receipt={version:1,id:job.id,origin:config.origin,claimToken:job.claimToken,requestId:job.requestId,shopSlug:job.shopSlug,profileUrl:job.profileUrl,limit:job.limit,batchId:`instagram-bridge-${job.id.toLowerCase().replaceAll('-','')}`,phase:'fenced',...(job.retry?{retry:true,sourceCaptureComplete:true}:{}),createdAt:stamp()};
     await privateJSON(receiptFile(receipt.id),receipt,true);
     try{
       const state=await progress(receipt);if(state.cancelled)return cancel(receipt);if(stopping)return fail(receipt);
-      const local=await pipeline.startRun({profileUrl:job.profileUrl,limit:job.limit,batchId:receipt.batchId});
+      const local=job.retry ? await analyzeSavedPost(job,receipt) : await pipeline.startRun({profileUrl:job.profileUrl,limit:job.limit,batchId:receipt.batchId});
       if(!UUID.test(local?.id||'')||local.batchId!==receipt.batchId)throw safeError();receipt.localJobId=local.id;activeLocalId=local.id;receipt.phase='running';await save(receipt);
       for(;;){
         if(stopping){await pipeline.cancelJob?.(local.id);return fail(receipt);}
@@ -224,7 +246,7 @@ export function createInstagramBridge({root=process.cwd(),settings,fetch:fetcher
     try{return await withLock(async()=>{
       let pending;for(const name of(await readdir(receipts)).sort()){if(!/^[a-f0-9-]{36}\.json$/i.test(name))continue;const receipt=await load(name.slice(0,-5));if(!TERMINAL.has(receipt.phase)){pending=receipt;break;}}
       const capability=await heartbeat();if(pending)return resume(pending);if(stopping||!capability?.enabled)return {status:'unavailable'};
-      const {job}=await remote('claim');if(!job)return {status:'idle'};
+      const {job}=await remote('claim-with-source-retry');if(!job)return {status:'idle'};
       const timer=setInterval(()=>heartbeat().catch(()=>{}),heartbeatMs);timer.unref?.();try{return await processClaim(job);}finally{clearInterval(timer);}
     });}finally{busy=false;}
   };

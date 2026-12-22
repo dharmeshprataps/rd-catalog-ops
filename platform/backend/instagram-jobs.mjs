@@ -1,3 +1,4 @@
+import { draftFromCapture } from './instagram-captures.mjs';
 /** Durable profile intake. Only the paired outbound Mac worker accesses Instagram. */
 import { Buffer } from 'node:buffer';
 import { CatalogError, canonicalReelUrl, fail, plain, strictObject, updateCatalogProduct } from './catalog-commands.mjs';
@@ -64,17 +65,17 @@ async function claimed(env,id,token,{applying=false}={}){
   const shop=await first(env,'SELECT * FROM shops WHERE id=?',job.shop_id);if(!shop)fail(404,'The import shop no longer exists.');
   return {job,shop,active:(applying?[...PROCESSING,'applying']:PROCESSING).includes(job.status)};
 }
-async function submit(request,env,shop,user,now,inputOverride,{allowOffline=false}={}){
+async function submit(request,env,shop,user,now,inputOverride,{allowOffline=false,retryCapture=null}={}){
   const input=inputOverride??await body(request);strictObject(input,['profileUrl','limit','requestId']);if(!UUID.test(input.requestId||''))fail(400,'A valid import request ID is required.');
   const profile=instagramProfile(input.profileUrl),limit=input.limit??30;if(!Number.isSafeInteger(limit)||limit<1||limit>100)fail(400,'Choose between 1 and 100 posts.');
-  const inputHash=await hash(JSON.stringify([profile.url,limit])),requestId=input.requestId.toLowerCase();
+  const inputHash=await hash(JSON.stringify(retryCapture ? [profile.url,limit,retryCapture.id] : [profile.url,limit])),requestId=input.requestId.toLowerCase();
   const existing=await first(env,'SELECT * FROM instagram_import_jobs WHERE shop_id=? AND request_id=?',shop.id,requestId);
   if(existing){if(existing.input_hash!==inputHash)fail(409,'This request ID already has different import inputs.');return json({job:view(existing),created:false});}
   const active=await first(env,"SELECT * FROM instagram_import_jobs WHERE shop_id=? AND status IN ('queued','collecting','analyzing','applying') ORDER BY created_at LIMIT 1",shop.id);
-  if(active){if(active.profile_url!==profile.url)fail(409,'Your shop already has an active import. Wait for it or cancel it first.');return json({job:view(active),created:false});}
+  if(active){if(active.profile_url!==profile.url || (active.retry_capture_id || null)!==(retryCapture?.id || null))fail(409,'Your shop already has an active import. Wait for it or cancel it first.');return json({job:view(active),created:false});}
   const ready=await capability(env,shop,now);if(!ready.available&&!allowOffline)fail(503,ready.reason);
   const id=crypto.randomUUID();
-  await run(env,"INSERT INTO instagram_import_jobs(id,shop_id,user_id,request_id,input_hash,profile_url,profile_handle,post_limit,status,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT COUNT(*) FROM instagram_import_jobs WHERE shop_id=? AND created_at>?)<2 AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE status='queued')<100 ON CONFLICT(user_id,request_id) DO NOTHING",id,shop.id,user,requestId,inputHash,profile.url,profile.handle,limit,now,now,shop.id,now-DAY);
+  await run(env,"INSERT INTO instagram_import_jobs(id,shop_id,user_id,request_id,input_hash,retry_capture_id,profile_url,profile_handle,post_limit,status,created_at,updated_at) SELECT ?,?,?,?,?,?,?,?,?,'queued',?,? WHERE (SELECT COUNT(*) FROM instagram_import_jobs WHERE shop_id=? AND created_at>?)<2 AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE status='queued')<100 ON CONFLICT(user_id,request_id) DO NOTHING",id,shop.id,user,requestId,inputHash,retryCapture?.id || null,profile.url,profile.handle,limit,now,now,shop.id,now-DAY);
   const saved=await first(env,'SELECT * FROM instagram_import_jobs WHERE shop_id=? AND request_id=?',shop.id,requestId);
   if(!saved)fail(429,'The importer is busy or its daily limit has been reached. Try later.');if(saved.input_hash!==inputHash)fail(409,'This request ID already has different import inputs.');
   return json({job:view(saved),created:saved.id===id},saved.id===id?201:200);
@@ -130,6 +131,17 @@ async function complete(request,env,id,now,options){
       const lease=await first(env,"UPDATE instagram_import_jobs SET apply_lock_at=?,updated_at=? WHERE id=? AND apply_lock=? AND status='applying' RETURNING id",currentTime,currentTime,id,applyLock);
       if(!lease)fail(409,'This result is already being saved by another request.');
       const entry=plan.requests[index],input=validateIntakeInput(entry);
+      if(state.job.retry_capture_id && index===0) {
+        const saved=await draftFromCapture(env,repository,state.shop,state.job.retry_capture_id);
+        const product=saved.product;
+        if(product.status==='draft' && saved.intake.sourceUrl===input.sourceUrl) {
+          const fields=Object.fromEntries(['colour','category','work','description','title'].filter(key=>input.draft[key] && (!product[key] || (key==='title' && /^Instagram post \d+$/.test(product.title)))).map(key=>[key,input.draft[key]]));
+          if(Object.keys(fields).length) await updateCatalogProduct({repository,shop:state.shop,id:product.id,data:{...fields,version:product.version}});
+        }
+        reused++;
+        await run(env,"UPDATE instagram_import_jobs SET next_index=?,reused_count=?,updated_at=? WHERE id=? AND apply_lock=? AND status='applying'",index+1,reused,now,id,applyLock);
+        continue;
+      }
       const result=await submitCatalogIntake({repository,shop:state.shop,data:entry,now:()=>new Date(now)});
       const source=await first(env,'SELECT * FROM catalog_sources WHERE id=? AND shop_id=?',result.intake.id,state.shop.id);
       // A lost response after a canonical write can safely recover attribution.
@@ -205,11 +217,12 @@ async function worker(request,env,path,now,options){
     const data=await body(request);strictObject(data,['available','reason']);if(typeof data.available!=='boolean')fail(400,'Report worker readiness.');
     await run(env,"INSERT INTO bridge_state(id,heartbeat,available,reason) VALUES('instagram-import',?,?,?) ON CONFLICT(id) DO UPDATE SET heartbeat=excluded.heartbeat,available=excluded.available,reason=excluded.reason",now,data.available?1:0,data.available?'The Mac importer is ready.':'The Mac importer is unavailable.');return json({ok:true});
   }
-  if(path==='claim'){
+  if(path==='claim' || path==='claim-with-source-retry'){
     const data=await body(request);strictObject(data,[]);await expire(env,now);
-    const queued=await first(env,"SELECT j.*,s.slug FROM instagram_import_jobs j JOIN shops s ON s.id=j.shop_id WHERE j.status='queued' ORDER BY j.created_at,j.id LIMIT 1");if(!queued)return json({job:null});
+    const queued=await first(env,"SELECT j.*,s.slug FROM instagram_import_jobs j JOIN shops s ON s.id=j.shop_id WHERE j.status='queued' AND (j.retry_capture_id IS NULL OR ?=1) ORDER BY j.created_at,j.id LIMIT 1",path==='claim-with-source-retry'?1:0);if(!queued)return json({job:null});
     const claimToken=crypto.randomUUID(),job=await first(env,"UPDATE instagram_import_jobs SET status='collecting',claim_token=?,started_at=?,updated_at=? WHERE id=? AND status='queued' AND NOT EXISTS(SELECT 1 FROM instagram_import_jobs WHERE status IN ('collecting','analyzing','applying')) AND (SELECT COUNT(*) FROM instagram_import_jobs WHERE started_at>?)<5 RETURNING *",claimToken,now,now,queued.id,now-DAY);
-    return json({job:job?{id:job.id,requestId:job.request_id,claimToken,shopSlug:queued.slug,profileUrl:job.profile_url,limit:job.post_limit}:null});
+    const capture = job?.retry_capture_id ? await first(env,'SELECT job_id, source_url FROM instagram_captured_posts WHERE shop_id=? AND id=?',job.shop_id,job.retry_capture_id) : null;
+    return json({job:job?{id:job.id,requestId:job.request_id,claimToken,...(capture ? {retry:{jobId:capture.job_id,url:capture.source_url}} : {}),shopSlug:queued.slug,profileUrl:job.profile_url,limit:job.post_limit}:null});
   }
   const match=/^jobs\/([^/]+)\/(progress|assets|sources|sources\/repair|complete|fail)$/.exec(path);if(!match)fail(404,'Worker command not found.');
   const [,id,action]=match;if(action==='assets')return assetUpload(request,env,id,now);if(action==='sources')return handleCapturedSourceUpload(request,env,id,now);if(action==='sources/repair')return handleCapturedSourcePhotoRepair(request,env,id);if(action==='complete')return complete(request,env,id,now,options);
@@ -233,6 +246,13 @@ export async function handleInstagramImportRequest(request,env={},options={}){
     const repository=options.repository??createD1Repository(env.DB),shop=await resolveAccessibleShop(request,env,repository,{...options,user});if(!shop)fail(404,'Create your shop first.');await expire(env,now);
     if(path===''&&request.method==='GET')return json({jobs:(await all(env,'SELECT * FROM instagram_import_jobs WHERE shop_id=? ORDER BY created_at DESC,id LIMIT 20',shop.id)).map(view),capability:await capability(env,shop,now)});
     if(path===''&&request.method==='POST')return await submit(request,env,shop,user.id,now);
+    const retry = /^retry-source\/([a-f0-9-]{36})$/i.exec(path);
+    if (retry && request.method==='POST') {
+      const data=await body(request); strictObject(data,['requestId']);
+      const capture=await first(env,'SELECT c.id,j.profile_url FROM instagram_captured_posts c JOIN instagram_import_jobs j ON c.job_id=j.id AND c.shop_id=j.shop_id WHERE c.shop_id=? AND c.id=?',shop.id,retry[1]);
+      if (!capture) fail(404,'Saved post unavailable.');
+      return submit(request,env,shop,user.id,now,{profileUrl:capture.profile_url,limit:1,requestId:data.requestId},{retryCapture:capture});
+    }
     const route=/^([^/]+)(?:\/(cancel))?$/.exec(path);if(!route)fail(404,'Import not found.');let job=await owned(env,route[1],shop);
     if(!route[2]&&request.method==='GET')return json({job:view(job)});
     if(route[2]==='cancel'&&request.method==='POST'){

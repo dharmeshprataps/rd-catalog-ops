@@ -2,7 +2,7 @@
 import { canonicalReelUrl, createCatalogProduct, fail, plain, productView, strictObject } from './catalog-commands.mjs';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const UNIT_KEY=/^[A-Za-z0-9:_-]{1,160}$/;
-const DRAFT_LIMITS={title:160,description:2000,colour:100,category:100};
+const DRAFT_LIMITS={title:160,description:2000,colour:100,category:100,work:300};
 const digest=async(value)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),byte=>byte.toString(16).padStart(2,'0')).join('');
 const stamp=(now)=>new Date(now?.()??new Date()).toISOString();
 export function intakeView(source){
@@ -22,11 +22,11 @@ export function validateIntakeInput(data){
   const shortcode=new URL(sourceUrl).pathname.split('/')[2];
   return {requestId:data.requestId.toLowerCase(),sourceKind:'instagram-reel',sourceKey:`${shortcode}:${unitKey}`,sourceUrl,unitKey,draft};
 }
-export async function submitCatalogIntake({repository,shop,data,now}){
+export async function submitCatalogIntake({repository,shop,data,now,gallery}){
   const input=validateIntakeInput(data);
-  const payloadHash=await digest(JSON.stringify({source:{kind:input.sourceKind,url:input.sourceUrl,unitKey:input.unitKey},draft:input.draft}));
+  const payloadHash=await digest(JSON.stringify({source:{kind:input.sourceKind,url:input.sourceUrl,unitKey:input.unitKey},draft:Object.fromEntries(Object.entries(input.draft).filter(([key,value])=>key!=='work'||value))}));
   const date=stamp(now);let committed;
-  const product=await createCatalogProduct({repository,shop,now,data:{...input.draft,reelUrl:input.sourceUrl,status:'draft',factsConfirmed:false},commit:async(candidate)=>{
+  const product=await createCatalogProduct({repository,shop,now,data:{...input.draft,...(gallery ?? {reelUrl:input.sourceUrl}),status:'draft',factsConfirmed:false},commit:async(candidate)=>{
     const source={id:crypto.randomUUID(),shop_id:shop.id,source_kind:input.sourceKind,source_key:input.sourceKey,source_url:input.sourceUrl,product_id:candidate.id,request_id:input.requestId,payload_hash:payloadHash,created_at:date};
     const request={shop_id:shop.id,request_id:input.requestId,payload_hash:payloadHash,source_id:source.id,created_at:date};
     committed=await repository.commitDraftIntake({source,product:candidate,request});

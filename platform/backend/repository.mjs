@@ -2,7 +2,7 @@
 import { storedProductGallery } from './product-gallery.mjs';
 export class RepositoryConflict extends Error {}
 const shopFields = ['id','owner_user_id','slug','name','instagram_handle','whatsapp_number','description','created_at','updated_at'];
-const productFields = ['id','shop_id','title','description','price','sizes_json','fabric','work','availability','colour','category','reel_url','photo_media_id','video_media_id','photo_media_ids_json','reels_json','status','facts_confirmed','version','created_at','updated_at'];
+const productFields = ['id','shop_id','title','description','listing_type','security_deposit','price','sizes_json','fabric','work','availability','colour','category','reel_url','photo_media_id','video_media_id','photo_media_ids_json','reels_json','status','facts_confirmed','version','created_at','updated_at'];
 const mediaFields = ['id','shop_id','object_key','mime_type','byte_size','kind','created_at'];
 const sourceFields = ['id','shop_id','source_kind','source_key','source_url','product_id','request_id','payload_hash','created_at'];
 const copy = (value) => value ? structuredClone(value) : null;

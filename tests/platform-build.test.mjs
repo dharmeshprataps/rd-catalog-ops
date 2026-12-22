@@ -11,7 +11,7 @@ async function fixture(t){
  for(const name of ['scripts','preview','platform/seller','platform/backend'])await mkdir(path.join(root,name),{recursive:true});
  await writeFile(path.join(root,'scripts/prepare-platform.mjs'),await readFile(new URL('../scripts/prepare-platform.mjs',import.meta.url)));
  for(const filename of ['app.js','styles.css','index.html','contract.js','metrics.js'])await writeFile(path.join(root,'preview',filename),filename==='index.html'?'<html><body>Fixed storefront<a class="seller-signin" href="/seller">Seller sign in</a></body></html>':`/* fixed ${filename} */`);
- for(const filename of ['app.js','styles.css','index.html','insights.js','insights.css'])await writeFile(path.join(root,'platform/seller',filename),filename==='index.html'?'<html><body>Fixed seller workspace</body></html>':`/* fixed ${filename} */`);
+ for(const filename of ['app.js','styles.css','index.html','insights.js','insights.css','recovery.js','account-recovery.html'])await writeFile(path.join(root,'platform/seller',filename),filename==='index.html'?'<html><body>Fixed seller workspace</body></html>':`/* fixed ${filename} */`);
  await writeFile(path.join(root,'platform/backend/service.mjs'),'export const backend = true;');
  const prepare=()=>execute(process.execPath,[path.join(root,'scripts/prepare-platform.mjs')],{cwd:root});
  return{root,prepare,hosted:path.join(root,'platform/hosted')};

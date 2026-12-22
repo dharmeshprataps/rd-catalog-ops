@@ -95,6 +95,7 @@ export function buildIntakePlan(batch, { shopSlug, maxProducts = 100 } = {}) {
     draft.description = descriptionParts.join(' ').slice(0, 2000);
     if (colour) draft.colour = colour;
     if (category) draft.category = category;
+    if (design.embroidery) draft.work = plain(design.embroidery, 1200, 'observed embroidery').slice(0, 300);
     const requestId = requestUuid(JSON.stringify(['rdai-intake-v1', batch.id, sourceKey]));
     requests.push({ source: { kind: 'instagram-reel', url: source.url, unitKey }, draft, requestId });
     provenance.push({ requestId, itemId, sourcePostIds, sourceUnitIds, requiresOwnerReview: true, coverRequired: true });

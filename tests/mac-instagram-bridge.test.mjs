@@ -50,7 +50,7 @@ async function fixture(t,{job=claim(),localStatus='complete',available=true,comp
   const fetcher=async(url,options)=>{
     const endpoint=new URL(url).pathname.replace('/api/platform/instagram-imports/bridge/',''),body=options.body instanceof FormData?options.body:JSON.parse(options.body);calls.push({url,options,endpoint,body});
     if(fetchOverride){const response=await fetchOverride({url,options,endpoint,body,calls});if(response!==undefined)return response;}
-    if(endpoint==='heartbeat')return Response.json({ok:true});if(endpoint==='claim')return Response.json({job});
+    if(endpoint==='heartbeat')return Response.json({ok:true});if(endpoint==='claim-with-source-retry')return Response.json({job});
     if(endpoint.endsWith('/progress'))return Response.json({cancelled:progressCancelled({starts,calls})});
     if(endpoint.endsWith('/assets')){if(assetTries-->0)throw new Error(`secret ${secret}`);const key=body.get('assetKey');if(!uploadedIds.has(key))uploadedIds.set(key,uploadedIds.size?randomUUID():'e44430b6-f9b6-4bfb-9f28-7ae757e444de');return Response.json({media:{id:uploadedIds.get(key)}});}
     if(endpoint.endsWith('/complete')){if(completeTries-->0)throw new Error(`secret ${secret}`);completePages++;return Response.json({cancelled:false,pending:completePages<completionPageCount});}
@@ -61,7 +61,7 @@ async function fixture(t,{job=claim(),localStatus='complete',available=true,comp
 }
 
 test('check is local only; unavailable account or Instagram session never claims',async t=>{
-  const f=await fixture(t,{available:false});assert.equal((await f.bridge.check()).enabled,false);assert.equal(f.calls.length,0);assert.equal((await f.bridge.runOnce()).status,'unavailable');assert.equal(f.calls.some(c=>c.endpoint==='claim'),false);assert.equal(f.starts.length,0);
+  const f=await fixture(t,{available:false});assert.equal((await f.bridge.check()).enabled,false);assert.equal(f.calls.length,0);assert.equal((await f.bridge.runOnce()).status,'unavailable');assert.equal(f.calls.some(c=>c.endpoint==='claim-with-source-retry'),false);assert.equal(f.starts.length,0);
 });
 test('source capture is saved before grouping export and its uploaded media is reused',async t=>{
   const f=await fixture(t,{transformBatch:async batch=>{
@@ -183,7 +183,7 @@ test('cancellation stops local pipeline and never exports or applies drafts',asy
 });
 test('interrupted account work fails safely on restart instead of resubmitting',async t=>{
   const f=await fixture(t);await mkdir(path.dirname(f.receiptFile),{recursive:true});const localJobId=randomUUID();await writeFile(f.receiptFile,JSON.stringify({version:1,id:f.job.id,origin,claimToken:f.job.claimToken,requestId:f.job.requestId,shopSlug:f.job.shopSlug,batchId:`instagram-bridge-${f.job.id.replaceAll('-','')}`,phase:'running',localJobId}));f.locals.set(localJobId,{id:localJobId,batchId:`instagram-bridge-${f.job.id.replaceAll('-','')}`,status:'interrupted'});
-  assert.equal((await f.bridge.runOnce()).status,'failed');assert.equal(f.starts.length,0);assert.equal(f.calls.some(c=>c.endpoint==='claim'),false);assert.equal(f.calls.find(c=>c.endpoint.endsWith('/fail')).body.error,'worker-interrupted');
+  assert.equal((await f.bridge.runOnce()).status,'failed');assert.equal(f.starts.length,0);assert.equal(f.calls.some(c=>c.endpoint==='claim-with-source-retry'),false);assert.equal(f.calls.find(c=>c.endpoint.endsWith('/fail')).body.error,'worker-interrupted');
 });
 test('only safe failure codes reach hosted API, never account logs or source captions',async t=>{
   const f=await fixture(t,{localStatus:'failed',pipelineOverrides:{async getJob(id){return {id,status:'failed',error:`Usage limit reached Bearer ${secret}`};}}});assert.equal((await f.bridge.runOnce()).status,'failed');const fail=f.calls.find(c=>c.endpoint.endsWith('/fail'));assert.equal(fail.body.error,'rate-limited');assert.equal(JSON.stringify(f.calls.map(c=>c.body)).includes('Usage limit'),false);

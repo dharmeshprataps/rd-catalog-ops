@@ -141,3 +141,23 @@ test('all Instagram photo uploads reject browser screenshot or missing provenanc
  assert.equal((await f.upload(job,'source-capture',null,{bytes:video,mime:'video/mp4'})).status,200);
  assert.equal((await f.upload(job)).status,200,'grouped imported photos also declare original-media provenance');
 });
+
+test('recover an interrupted post once with its original gallery and clean copy, then publish a rental with minimal facts',async t=>{
+  const f=await fixture(t); await f.prepare(); const job=await f.claim();
+  const media=(await(await f.upload(job,'source-capture')).json()).media;
+  const caption='1,525 likes, 6 comments - boutique on October 7, 2026: "Bridal lehenga on rent.\n[bridalwear, couture]\n#Rent #Wedding".';
+  await f.save(job,[f.source(media,{caption})]);
+  const shop=f.db.prepare('SELECT * FROM shops').get();
+  const capture=f.db.prepare('SELECT * FROM instagram_captured_posts').get();
+  assert.equal(capture.caption,'Bridal lehenga on rent.');
+  const {draftFromCapture}=await import('../platform/backend/instagram-captures.mjs');
+  const {createD1Repository}=await import('../platform/backend/repository.mjs');
+  const {updateCatalogProduct}=await import('../platform/backend/catalog-commands.mjs');
+  const repository=createD1Repository(f.env.DB);
+  const saved=await draftFromCapture(f.env,repository,shop,capture.id);
+  assert.equal(saved.product.coverMediaId,media.id);assert.equal(saved.product.status,'draft');
+  assert.equal((await draftFromCapture(f.env,repository,shop,capture.id)).product.id,saved.product.id);
+  await assert.rejects(draftFromCapture(f.env,repository,{id:randomUUID()},capture.id),/unavailable/);
+  const product=await updateCatalogProduct({repository,shop:{...shop,whatsapp_number:'919000000000'},id:saved.product.id,data:{version:1,title:'Rose lehenga',price:'2500',listingType:'rent',securityDeposit:'500',status:'published'}});
+  assert.equal(product.security_deposit,'500');assert.equal(product.listing_type,'rent');assert.equal(product.fabric,'');
+});

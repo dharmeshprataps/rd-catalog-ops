@@ -35,7 +35,7 @@ test('analyzed projection has a strict request allowlist and never confirms comm
   assert.equal(plan.shopSlug, 'target-shop');
   const request = plan.requests[0];
   assert.deepEqual(Object.keys(request).sort(), ['draft', 'requestId', 'source']);
-  assert.deepEqual(Object.keys(request.draft).sort(), ['category', 'colour', 'description', 'title']);
+  assert.deepEqual(Object.keys(request.draft).sort(), ['category', 'colour', 'description', 'title','work']);
   assert.equal(request.source.url, 'https://www.instagram.com/reel/shortcode/');
   assert.match(request.source.unitKey, /^[a-f0-9]{64}$/); assert.match(request.requestId, /^[a-f0-9-]{36}$/);
   assert.match(request.draft.description, /Visual observations only/);

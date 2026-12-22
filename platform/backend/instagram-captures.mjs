@@ -1,6 +1,8 @@
 /** Persist source collection independently of AI product grouping. */
+import { cleanCaption } from './caption.mjs';
+import { intakeView, submitCatalogIntake } from './intake.mjs';
 import { Buffer } from 'node:buffer';
-import { fail, strictObject, canonicalReelUrl } from './catalog-commands.mjs';
+import { productView, fail, strictObject, canonicalReelUrl } from './catalog-commands.mjs';
 
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const SOURCE=/^[A-Za-z0-9._:-]{1,160}$/;
@@ -40,7 +42,7 @@ export async function handleCapturedSourceUpload(request,env,jobId,now=Date.now(
     records.push({...source,id:crypto.randomUUID(),inputHash});
   }
   const date=new Date(now).toISOString();
-  try{await env.DB.batch(records.map(source=>env.DB.prepare("INSERT INTO instagram_captured_posts(id,shop_id,job_id,source_post_id,source_url,position,caption,photo_media_ids_json,video_media_id,input_hash,captured_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM instagram_import_jobs WHERE id=? AND claim_token=? AND status IN ('collecting','analyzing','applying','completed','failed')) AND (SELECT COUNT(*) FROM instagram_captured_posts WHERE job_id=?)<? ON CONFLICT(job_id,source_post_id) DO NOTHING").bind(source.id,job.shop_id,job.id,source.sourcePostId,source.url,source.position,source.caption,JSON.stringify(source.photoMediaIds),source.videoMediaId,source.inputHash,date,job.id,input.claimToken,job.id,job.post_limit)));}catch(error){if(/unique constraint|constraint failed/i.test(String(error?.message)))fail(409,'A source URL or profile position is already captured.');throw error;}
+  try{await env.DB.batch(records.map(source=>env.DB.prepare("INSERT INTO instagram_captured_posts(id,shop_id,job_id,source_post_id,source_url,position,caption,photo_media_ids_json,video_media_id,input_hash,captured_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM instagram_import_jobs WHERE id=? AND claim_token=? AND status IN ('collecting','analyzing','applying','completed','failed')) AND (SELECT COUNT(*) FROM instagram_captured_posts WHERE job_id=?)<? ON CONFLICT(job_id,source_post_id) DO NOTHING").bind(source.id,job.shop_id,job.id,source.sourcePostId,source.url,source.position,cleanCaption(source.caption),JSON.stringify(source.photoMediaIds),source.videoMediaId,source.inputHash,date,job.id,input.claimToken,job.id,job.post_limit)));}catch(error){if(/unique constraint|constraint failed/i.test(String(error?.message)))fail(409,'A source URL or profile position is already captured.');throw error;}
   const saved=await all(env,'SELECT source_post_id,input_hash FROM instagram_captured_posts WHERE job_id=?',job.id),bySource=new Map(saved.map(row=>[row.source_post_id,row.input_hash]));
   if(records.some(source=>bySource.get(source.sourcePostId)!==source.inputHash))fail(409,'This capture changed or was cancelled before saving.');
   await env.DB.prepare("UPDATE instagram_import_jobs SET updated_at=? WHERE id=? AND claim_token=? AND status IN ('collecting','analyzing')").bind(now,job.id,input.claimToken).run();
@@ -84,7 +86,7 @@ export async function listStoredInstagramSources(env,shop){
   const files=new Map((await all(env,'SELECT * FROM media WHERE shop_id=?',shop.id)).map(media=>[media.id,media])),seen=new Set(),sources=[];
   for(const row of rows){
     if(seen.has(row.source_url))continue;seen.add(row.source_url);
-    sources.push({id:row.id,jobId:row.job_id,sourcePostId:row.source_post_id,url:row.source_url,order:row.position,caption:row.caption,capturedAt:row.captured_at,importStatus:row.import_status,photos:photoIds(row).map(id=>files.get(id)).filter(media=>media?.kind==='photo').map(viewMedia),video:files.get(row.video_media_id)?.kind==='video'?viewMedia(files.get(row.video_media_id)):null});
+    sources.push({id:row.id,jobId:row.job_id,sourcePostId:row.source_post_id,url:row.source_url,order:row.position,caption:cleanCaption(row.caption),capturedAt:row.captured_at,importStatus:row.import_status,photos:photoIds(row).map(id=>files.get(id)).filter(media=>media?.kind==='photo').map(viewMedia),video:files.get(row.video_media_id)?.kind==='video'?viewMedia(files.get(row.video_media_id)):null});
     if(sources.length>=100)break;
   }
   return {sources,summary:{captured:sources.length,photos:sources.reduce((n,source)=>n+source.photos.length,0),videos:sources.filter(source=>source.video).length}};
@@ -96,4 +98,20 @@ export async function capturedProspectRows(env,prospect){
   const rows=await all(env,'SELECT * FROM instagram_captured_posts WHERE shop_id=? AND job_id=? ORDER BY position,id LIMIT 100',prospect.shop_id,prospect.job_id);
   const assets=new Map((await all(env,'SELECT m.* FROM instagram_import_assets a JOIN media m ON m.id=a.media_id AND m.shop_id=? WHERE a.job_id=? AND a.ready=1',prospect.shop_id,prospect.job_id)).map(media=>[media.id,media]));
   return {products:rows.map(row=>({id:row.id,title:`Instagram source ${row.position+1}`,description:'Original captured post. Product grouping is not complete; open the source to see its original context.',category:'Instagram source',colour:'',photo_media_ids_json:row.photo_media_ids_json,photo_media_id:photoIds(row)[0]||null,reels_json:JSON.stringify([{url:row.source_url,...(row.video_media_id?{mediaId:row.video_media_id}:{})}]),video_media_id:row.video_media_id,reel_url:row.source_url})),assets};
+}
+
+export async function draftFromCapture(env, repository, shop, captureId) {
+  const row = await first(env, 'SELECT * FROM instagram_captured_posts WHERE shop_id=? AND id=?', shop.id, captureId);
+  if (!row) fail(404, 'Saved post unavailable.');
+  const shortcode = new URL(row.source_url).pathname.split('/')[2];
+  const existing = await first(env,'SELECT * FROM catalog_sources WHERE shop_id=? AND source_kind=? AND source_key=?',shop.id,'instagram-reel',shortcode+':post');
+  if (existing) {
+    const product=await repository.getProduct(existing.product_id,shop.id);
+    return {intake:intakeView(existing),product:await productView(product,repository),created:false};
+  }
+  const caption = cleanCaption(row.caption).replace(/[<>]/g, '').slice(0,2000);
+  return submitCatalogIntake({repository,shop,data:{
+    requestId:row.id,source:{kind:'instagram-reel',url:row.source_url},
+    draft:{title:'Instagram post ' + (row.position+1),description:caption}
+  },gallery:{photoMediaIds:photoIds(row),reels:[{url:row.source_url,...(row.video_media_id ? {mediaId:row.video_media_id} : {})}]}});
 }

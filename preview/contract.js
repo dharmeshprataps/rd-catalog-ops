@@ -82,7 +82,7 @@ export function validateStorefront(data, { mode, slug = '', previewToken = '' } 
   let references = 0;
   data.products.forEach((product, index) => {
     const field = `products[${index}]`;
-    keys(product, PRODUCT_KEYS, mode === 'demo' ? ['exampleMeasurementsInches'] : [], `${field} fields`);
+    keys(product, PRODUCT_KEYS, mode === 'demo' ? ['exampleMeasurementsInches'] : mode === 'shop' ? ['listingType','securityDeposit'] : [], `${field} fields`);
     if (Object.hasOwn(product, 'exampleMeasurementsInches')) {
       const values = product.exampleMeasurementsInches;
       keys(values, ['bust','waist','hips','blouseLength','skirtLength','dupattaLength'], [], `${field} sample measurements`);

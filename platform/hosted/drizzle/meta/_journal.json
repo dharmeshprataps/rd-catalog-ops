@@ -99,6 +99,13 @@
       "when": 1797785059311,
       "tag": "0013_product_photo_alt_text",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797909175014,
+      "tag": "0014_seller_listing_recovery",
+      "breakpoints": true
     }
   ]
 }

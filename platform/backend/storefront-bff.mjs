@@ -34,6 +34,8 @@ function productBase(source){
 function publishedProduct(row){
   let sizes='';try{sizes=JSON.parse(row.sizes_json);}catch{/* Unknown facts stay unknown. */}
   const p=productBase({...row,sizes,design:{category:row.category,colour:row.colour,silhouette:row.description,embroidery:row.work}});
+  p.listingType=row.listing_type || 'sale';
+  p.securityDeposit=row.security_deposit || '';
   p.photos=coverFirstPhotoIds(row).filter(id=>UUID.test(id)).map(id=>({url:`/api/platform/media/${id}`}));
   p.reels=storedProductGallery(row).reels.map(entry=>({url:reelUrl(entry.url),...(UUID.test(entry.mediaId||'')?{mediaUrl:`/api/platform/media/${entry.mediaId}`} : {}),mixedProducts:false})).filter(entry=>entry.url||entry.mediaUrl);
   return p;

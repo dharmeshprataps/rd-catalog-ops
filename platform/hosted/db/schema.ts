@@ -15,6 +15,7 @@ export const media = sqliteTable('media', {
 export const products = sqliteTable('products', {
   id: text('id').primaryKey(), shopId: text('shop_id').notNull().references(() => shops.id, { onDelete: 'cascade' }),
   title: text('title').notNull().default(''), description: text('description').notNull().default(''),
+  listingType: text('listing_type').notNull().default('sale'), securityDeposit: text('security_deposit').notNull().default(''),
   price: text('price').notNull().default(''), sizesJson: text('sizes_json').notNull().default('[]'),
   fabric: text('fabric').notNull().default(''), work: text('work').notNull().default(''), availability: text('availability').notNull().default(''),
   colour: text('colour').notNull().default(''), category: text('category').notNull().default(''), reelUrl: text('reel_url').notNull().default(''),
@@ -51,6 +52,7 @@ export const catalogIntakeRequests = sqliteTable('catalog_intake_requests', {
 }, table => [primaryKey({columns:[table.shopId,table.requestId]})]);
 
 export const instagramImportJobs = sqliteTable('instagram_import_jobs', {
+  retryCaptureId: text('retry_capture_id'),
   id: text('id').primaryKey(), shopId: text('shop_id').notNull().references(() => shops.id),
   userId: text('user_id').notNull(), requestId: text('request_id').notNull(), inputHash: text('input_hash').notNull(),
   profileUrl: text('profile_url').notNull(), profileHandle: text('profile_handle').notNull(), postLimit: integer('post_limit').notNull(),

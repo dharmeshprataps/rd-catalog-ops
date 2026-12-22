@@ -87,6 +87,7 @@ function sourceUrl(value) {
 function priceFor(product) {
   if (isPreview) return 'Product details unconfirmed';
   const price = text(product.price);
+  if (product.listingType === 'rent' && price) return `Rent · ₹${price}`;
   return price ? `${price} · confirm with seller` : 'Price on enquiry';
 }
 
@@ -496,7 +497,7 @@ function observations(product) {
   const design = product.design || {};
   const facts = node('dl', 'detail-facts');
   if (isStore) {
-    const fields = [['Description', product.description], ['Sizes', product.sizes], ['Fabric', product.fabric], ['Work / detail', product.work], ['Availability', product.availability], ['Colour', design.colour || product.colour], ['Category', design.category || product.category]];
+    const fields = [['Description', product.description], ['Security deposit', product.listingType === 'rent' && product.securityDeposit ? '₹' + product.securityDeposit : ''], ['Sizes', product.sizes], ['Fabric', product.fabric], ['Work / detail', product.work], ['Availability', product.availability], ['Colour', design.colour || product.colour], ['Category', design.category || product.category]];
     fields.forEach(([label, item]) => {
       const fact = node('div', 'detail-fact');
       fact.append(node('dt', '', label), node('dd', '', text(item) || 'Ask the seller'));

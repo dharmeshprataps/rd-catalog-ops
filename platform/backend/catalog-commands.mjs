@@ -2,7 +2,7 @@
 import { storedProductGallery, coverFirstPhotoIds } from './product-gallery.mjs';
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
-const PRODUCT_KEYS = ['title','description','price','sizes','fabric','work','availability','colour','category','reelUrl','photoMediaId','videoMediaId','photoMediaIds','reels','coverMediaId','status','factsConfirmed'];
+const PRODUCT_KEYS = ['listingType','securityDeposit','title','description','price','sizes','fabric','work','availability','colour','category','reelUrl','photoMediaId','videoMediaId','photoMediaIds','reels','coverMediaId','status','factsConfirmed'];
 const LIMITS = { title:160,description:2000,price:64,sizes:240,fabric:160,work:300,availability:160,colour:100,category:100 };
 export class CatalogError extends Error { constructor(status,message) { super(message); this.status = status; } }
 export const fail = (status,message) => { throw new CatalogError(status,message); };
@@ -103,6 +103,10 @@ function productInput(data,existing,isUpdate) {
     if (data[field] !== null && (typeof data[field] !== 'string' || !ID.test(data[field]))) fail(400,`${field} is invalid.`);
     result[column] = data[field];
   }
+  result.listing_type = data.listingType ?? result.listing_type ?? 'sale';
+  if (!['sale','rent'].includes(result.listing_type)) fail(400,'Choose sale or rental.');
+  result.security_deposit = result.listing_type === 'rent' ? data.securityDeposit ?? result.security_deposit ?? '' : '';
+  if (typeof result.security_deposit !== 'string' || !/^(?:\d{1,9}(?:\.\d{1,2})?)?$/.test(result.security_deposit)) fail(400,'Enter a valid security deposit.');
   galleryInput(data,existing,result);
   if (Object.hasOwn(data,'status')) {
     if (!['draft','published','archived'].includes(data.status)) fail(400,'Invalid product status.');
@@ -129,18 +133,20 @@ async function validateMediaBindings(product,repository) {
 function validatePublish(product,shop) {
   if (product.status !== 'published') return;
   if (!shop.whatsapp_number) fail(400,'Add your WhatsApp number before publishing.');
-  if (!product.title || !(product.reel_url || product.photo_media_id || product.video_media_id) || !product.price || !storedSizes(product) || !product.fabric || !product.work || !product.availability || !product.facts_confirmed) fail(400,'Confirm title, source, price, sizes, fabric, work and availability before publishing.');
+  // Keep the established confirmed, Reel-only publishing path for older clients.
+  const confirmedReel = product.facts_confirmed && (product.reel_url || product.video_media_id) && storedSizes(product) && product.fabric && product.work && product.availability;
+  if (!product.title || !product.price || !(product.photo_media_id || confirmedReel)) fail(400,'Add a product name, price and cover photo before publishing.');
 }
 export async function productView(product,repository) {
   const gallery=storedProductGallery(product),ids=[...gallery.photoMediaIds,...gallery.reels.map(entry=>entry.mediaId).filter(Boolean)];
   const files=repository.getMediaMany?await repository.getMediaMany(ids):await Promise.all(ids.map(id=>repository.getMedia(id)));
   const owned=new Map(files.filter(media=>media&&media.shop_id===product.shop_id).map(media=>[media.id,media]));
   const primaryReel=gallery.reels[0]??{},photo=owned.get(gallery.coverMediaId),video=owned.get(primaryReel.mediaId);
-  return {id:product.id,title:product.title,description:product.description,price:product.price,sizes:storedSizes(product),fabric:product.fabric,work:product.work,availability:product.availability,colour:product.colour,category:product.category,reelUrl:primaryReel.url??'',photoMediaId:gallery.coverMediaId,videoMediaId:primaryReel.mediaId??null,photoMedia:mediaView(photo),videoMedia:mediaView(video),photoMediaIds:gallery.photoMediaIds,coverMediaId:gallery.coverMediaId,photos:gallery.photoMediaIds.map(id=>mediaView(owned.get(id))).filter(Boolean),reels:gallery.reels.map(entry=>({...entry,...entry.mediaId?{media:mediaView(owned.get(entry.mediaId))}:{}})),status:product.status,factsConfirmed:Boolean(product.facts_confirmed),version:product.version};
+  return {id:product.id,title:product.title,description:product.description,listingType:product.listing_type || 'sale',securityDeposit:product.security_deposit || '',price:product.price,sizes:storedSizes(product),fabric:product.fabric,work:product.work,availability:product.availability,colour:product.colour,category:product.category,reelUrl:primaryReel.url??'',photoMediaId:gallery.coverMediaId,videoMediaId:primaryReel.mediaId??null,photoMedia:mediaView(photo),videoMedia:mediaView(video),photoMediaIds:gallery.photoMediaIds,coverMediaId:gallery.coverMediaId,photos:gallery.photoMediaIds.map(id=>mediaView(owned.get(id))).filter(Boolean),reels:gallery.reels.map(entry=>({...entry,...entry.mediaId?{media:mediaView(owned.get(entry.mediaId))}:{}})),status:product.status,factsConfirmed:Boolean(product.facts_confirmed),version:product.version};
 }
 export function publicProduct(product) {
   const gallery=storedProductGallery(product),reels=gallery.reels.map(entry=>({...entry.url?{url:entry.url}:{},...entry.mediaId?{mediaUrl:`/api/platform/media/${entry.mediaId}`}:{}}));
-  return {id:product.id,title:product.title,description:product.description,price:product.price,sizes:storedSizes(product),fabric:product.fabric,work:product.work,availability:product.availability,colour:product.colour,category:product.category,reelUrl:gallery.reels[0]?.url??'',photos:coverFirstPhotoIds(product).map(id=>({url:`/api/platform/media/${id}`})),reels,design:{colour:product.colour,category:product.category,silhouette:product.description,embroidery:product.work,uncertainties:[]}};
+  return {id:product.id,title:product.title,description:product.description,listingType:product.listing_type || 'sale',securityDeposit:product.security_deposit || '',price:product.price,sizes:storedSizes(product),fabric:product.fabric,work:product.work,availability:product.availability,colour:product.colour,category:product.category,reelUrl:gallery.reels[0]?.url??'',photos:coverFirstPhotoIds(product).map(id=>({url:`/api/platform/media/${id}`})),reels,design:{colour:product.colour,category:product.category,silhouette:product.description,embroidery:product.work,uncertainties:[]}};
 }
 
 /** Intake may supply an atomic commit, while retaining the same canonical product command. */

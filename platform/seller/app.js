@@ -22,12 +22,17 @@ if (location.hash) {
 let authMode = 'login';
 let authBusy = false;
 let workspaceVersion = 0;
-const productFields = ['title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category'];
+const productFields = ['listingType','securityDeposit','title', 'description', 'price', 'sizes', 'fabric', 'work', 'availability', 'colour', 'category'];
 const shopFields = ['name', 'slug', 'instagramHandle', 'whatsappNumber', 'description'];
 const state = { user: null, shop: null, shops: [], products: [], intakes: new Map(), importPlan: null, importIndex: 0, importCreated: 0, importReused: 0, importing: false, importStop: false, importFileRead: 0, view: 'collection', filter: 'all', query: '', editor: null, editorBaseline: '', shopBaseline: '', uploads: new Map(), uploadBatch: null, saving: false, productsLoading: false, productsLoaded: false, sourceMode: 'photos', step: 'source', slugEdited: false, noticeTimer: null };
 const profileImport = { capability: null, job: null, loading: false, submitting: false, cancelling: false, pending: null, baseline: '', timer: null, controller: null, session: 0, refreshed: new Set() };
 const ACTIVE_PROFILE_STATES = new Set(['queued', 'collecting', 'analyzing', 'applying']);
 let sourcesLoading = false;
+let savedPosts = [];
+let reconcilingVersion = null;
+let sourcesReady = false;
+const developmentView = new URLSearchParams(location.search).get('dev') === '1';
+$('#advanced-instagram-import').hidden = !developmentView;
 
 function setText(selector, value) { $(selector).textContent = String(value ?? ''); }
 function show(selector, visible = true) { $(selector).hidden = !visible; }
@@ -90,7 +95,7 @@ function mediaOf(product, kind) {
   return url ? { id: product[`${kind}MediaId`], url } : null;
 }
 function blankEditor() {
-  return { title: '', description: '', price: '', sizes: '', fabric: '', work: '', availability: '', colour: '', category: '', photos: [], reels: [], coverMediaId: null, reelUrl: '', photoMediaId: null, videoMediaId: null, photoMedia: null, videoMedia: null, factsConfirmed: false, status: 'draft', intakeRequestId: crypto.randomUUID(), intakePayload: null, intake: null };
+  return { title: '', description: '', price: '', sizes: '', fabric: '', work: '', listingType:'sale',securityDeposit:'',availability:'in-stock', colour: '', category: '', photos: [], reels: [], coverMediaId: null, reelUrl: '', photoMediaId: null, videoMediaId: null, photoMedia: null, videoMedia: null, factsConfirmed: false, status: 'draft', intakeRequestId: crypto.randomUUID(), intakePayload: null, intake: null };
 }
 function editorValues() {
   const form = $('#product-form');
@@ -317,6 +322,7 @@ function initializeWorkspace() {
   loadSavedSources();
 }
 function clearSavedSources() {
+  savedPosts=[]; sourcesReady=false; $('.instagram-entry').classList.remove('compact');
   $('#saved-source-grid').replaceChildren();
   $('#saved-sources').open = false;
   show('#saved-sources', false);
@@ -345,6 +351,7 @@ async function loadSavedSources() {
     if (version !== workspaceVersion || !state.user) return;
     if (!Array.isArray(data.sources) || data.sources.length > 100 || !data.summary) throw new Error('Saved content could not be read. Please refresh.');
     const sources = data.sources, summary = data.summary;
+    savedPosts=sources; sourcesReady=true; $('.instagram-entry').classList.toggle('compact',sources.length>0); renderProfileImport(); renderProducts(); recoverFailedCaptures();
     const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
     setText('#saved-source-count', `${count(summary.captured)} posts`);
     setText('#saved-source-summary', `${count(summary.captured)} posts · ${count(summary.photos)} photos · ${count(summary.videos)} videos saved to this shop.`);
@@ -366,7 +373,7 @@ async function loadSavedSources() {
       if (original) { const link = document.createElement('a'); link.href = original; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Open original post'; link.className = 'text-link'; copy.append(link); }
       card.append(copy); grid.append(card);
     }
-    formError('#saved-source-error'); show('#saved-sources', sources.length > 0);
+    formError('#saved-source-error'); show('#saved-sources', developmentView && sources.length > 0);
   } catch (error) {
     if (version !== workspaceVersion || !state.user || error.name === 'AbortError') return;
     if (error.status !== 404) { show('#saved-sources'); formError('#saved-source-error', error.message); }
@@ -473,7 +480,7 @@ async function loadProducts() {
     state.products = Array.isArray(data.products) ? data.products : [];
     state.intakes = new Map((Array.isArray(intakeData.intakes) ? intakeData.intakes : []).map((intake) => [intake.productId, intake]));
     state.productsLoaded = true;
-    renderProducts();
+    renderProducts(); recoverFailedCaptures();
   } catch (error) {
     if (version !== workspaceVersion || !state.user) return;
     setText('#collection-error-text', error.message);
@@ -492,13 +499,48 @@ function appendText(parent, tag, value, className = '') {
   parent.append(element);
   return element;
 }
+async function recoverFailedCaptures() {
+  const version=workspaceVersion;
+  if (reconcilingVersion===version || !state.productsLoaded || !sourcesReady) return;
+  reconcilingVersion=version;
+  try {
+    for (const source of savedPosts) {
+      if (version!==workspaceVersion) return;
+      if (source.importStatus!=='failed' || state.products.some(product=>productSources(product).includes(source.url))) continue;
+      const data=await api('/sources/'+source.id+'/draft',{method:'POST',body:'{}'});
+      if (version!==workspaceVersion) return;
+      state.intakes.set(data.product.id,data.intake);
+      rememberProduct(data.product);
+    }
+  } catch(error) {
+    if (version===workspaceVersion) notice('Some posts still need a draft. Tap Create draft on a post to retry.');
+  } finally {if(reconcilingVersion===version) reconcilingVersion=null;}
+}
+function sourceDraft(source) {
+  const photo=source.photos[0];
+  return {title:'Instagram post '+(source.order+1), description:source.caption,status:'draft',source,photoMedia:photo,photoMediaId:photo?.id,reelUrl:source.url};
+}
+async function openSavedDraft(source) {
+  const version=workspaceVersion;
+  try {
+    const data=await api('/sources/'+source.id+'/draft',{method:'POST',body:'{}'});
+    if(version!==workspaceVersion) return;
+    state.intakes.set(data.product.id,data.intake); rememberProduct(data.product); openEditor(data.product);
+  } catch(error) { if(version===workspaceVersion) notice(error.message); }
+}
+function productSources(product) {
+  return [state.intakes.get(product.id)?.sourceUrl,product.reelUrl,...(product.reels || []).map(reel=>reel.url)].filter(Boolean);
+}
 function renderProducts() {
-  ['all', 'draft', 'published', 'archived'].forEach((status) => setText(`#count-${status}`, status === 'all' ? state.products.length : state.products.filter((product) => product.status === status).length));
-  const published = state.products.filter((product) => product.status === 'published').length;
-  const drafts = state.products.filter((product) => product.status === 'draft').length;
-  setText('#collection-summary', state.products.length ? `${published} live ${published === 1 ? 'piece' : 'pieces'} · ${drafts} private ${drafts === 1 ? 'draft' : 'drafts'}` : 'A home for every piece.');
+  const linked=new Set(state.products.flatMap(productSources));
+  const collection=[...state.products,...savedPosts.filter(source=>!linked.has(source.url)).map(sourceDraft)];
+
+  ['all', 'draft', 'published', 'archived'].forEach((status) => setText(`#count-${status}`, status === 'all' ? collection.length : collection.filter((product) => product.status === status).length));
+  const published = collection.filter((product) => product.status === 'published').length;
+  const drafts = collection.filter((product) => product.status === 'draft').length;
+  setText('#collection-summary', collection.length ? `${published} live ${published === 1 ? 'piece' : 'pieces'} · ${drafts} private ${drafts === 1 ? 'draft' : 'drafts'}` : 'A home for every piece.');
   $$('[data-filter]').forEach((button) => button.setAttribute('aria-pressed', String(state.filter === button.dataset.filter)));
-  const products = state.products.filter((product) => (state.filter === 'all' || product.status === state.filter) && [product.title, product.description, product.colour, product.category, product.fabric].some((value) => String(value || '').toLocaleLowerCase().includes(state.query)));
+  const products = collection.filter((product) => (state.filter === 'all' || product.status === state.filter) && [product.title, product.description, product.colour, product.category, product.fabric].some((value) => String(value || '').toLocaleLowerCase().includes(state.query)));
   const grid = $('#product-grid');
   grid.replaceChildren();
   for (const product of products) {
@@ -508,22 +550,36 @@ function renderProducts() {
     const photo = mediaOf(product, 'photo');
     if (photo?.url) { const image = document.createElement('img'); image.src = photo.url; image.alt = product.title || 'Product cover'; image.loading = 'lazy'; cover.append(image); }
     else { const placeholder = document.createElement('span'); placeholder.className = 'card-placeholder'; appendText(placeholder, 'span', product.videoMediaId ? '▷' : product.reelUrl ? '↗' : '◇'); appendText(placeholder, 'span', product.videoMediaId ? 'Original video' : product.reelUrl ? 'Instagram Reel' : 'Add a cover photo'); cover.append(placeholder); }
-    appendText(cover, 'span', product.status === 'published' ? 'LIVE' : product.status === 'archived' ? 'ARCHIVED' : 'PRIVATE DRAFT', `card-badge ${product.status === 'published' ? 'published' : ''}`);
+    appendText(cover, 'span', product.status === 'published' ? 'LIVE' : product.status === 'archived' ? 'ARCHIVED' : (product.source || (product.status==='draft' && !product.price)) ? 'NEEDS DETAILS' : 'PRIVATE DRAFT', `card-badge ${product.status === 'published' ? 'published' : ''}`);
     if (product.videoMediaId || product.reelUrl) appendText(cover, 'span', product.videoMediaId ? '▷ VIDEO' : '↗ REEL LINK', 'video-pill');
-    cover.addEventListener('click', () => openEditor(product));
+    cover.addEventListener('click', () => product.source ? openSavedDraft(product.source) : openEditor(product));
     card.append(cover);
     const body = document.createElement('div'); body.className = 'card-content';
     if (product.category) appendText(body, 'p', product.category, 'category');
     appendText(body, 'h2', product.title || 'Untitled product');
     const footer = document.createElement('div'); footer.className = 'card-footer';
     appendText(footer, 'p', product.price ? `₹ ${product.price}` : 'Price to be added', 'card-price');
-    const edit = appendText(footer, 'button', 'Edit →', 'card-edit'); edit.type = 'button'; edit.setAttribute('aria-label', `Edit ${product.title || 'Untitled product'}`); edit.addEventListener('click', () => openEditor(product));
+    const edit = appendText(footer, 'button', product.source ? 'Create draft from this post →' : 'Edit →', 'card-edit'); edit.type = 'button'; edit.setAttribute('aria-label', `Edit ${product.title || 'Untitled product'}`); edit.addEventListener('click', () => product.source ? openSavedDraft(product.source) : openEditor(product));
     body.append(footer);
     if (['sold-out', 'sold_out', 'sold out'].includes(String(product.availability).toLowerCase())) appendText(body, 'p', 'Sold out', 'sold-out-note');
+    const source=product.source || savedPosts.find(post=>productSources(product).includes(post.url));
+    if(source?.importStatus==='failed' && product.status==='draft' && (product.source || state.intakes.get(product.id)?.unitKey==='post')) {
+      const retry=appendText(body,'button','Retry AI analysis','text-button');
+      retry.type='button';
+      retry.onclick=async()=>{
+        retry.disabled=true;
+        const version=workspaceVersion;
+        try {
+          const data=await api('/instagram-imports/retry-source/'+source.id,{method:'POST',body:JSON.stringify({requestId:crypto.randomUUID()})});
+          if(version!==workspaceVersion) return;
+          rememberProfileJob(data.job); notice('Analysis queued for this post. You can keep editing.'); scheduleProfileImportPoll();
+        } catch(error) { if(version===workspaceVersion) notice(error.message); } finally {retry.disabled=false;}
+      };
+    }
     card.append(body); grid.append(card);
   }
-  show('#collection-empty', state.productsLoaded && state.products.length === 0);
-  show('#search-empty', state.productsLoaded && state.products.length > 0 && products.length === 0);
+  show('#collection-empty', state.productsLoaded && sourcesReady && collection.length === 0);
+  show('#search-empty', state.productsLoaded && collection.length > 0 && products.length === 0);
 }
 $$('[data-filter]').forEach((button) => button.addEventListener('click', () => { state.filter = button.dataset.filter; renderProducts(); }));
 $('#product-search').addEventListener('input', (event) => { state.query = event.target.value.trim().toLocaleLowerCase(); renderProducts(); });
@@ -580,7 +636,7 @@ function renderProfileImport() {
   const job = profileImport.job;
   const active = ACTIVE_PROFILE_STATES.has(job?.status);
   const locked = profileImport.submitting || active || Boolean(profileImport.pending);
-  setText('#open-instagram-import', active ? 'View Instagram import ↗' : 'Import from Instagram ↗');
+  setText('#open-instagram-import', active ? 'View Instagram import ↗' : savedPosts.length ? '+ Import more' : 'Import from Instagram ↗');
   $('#instagram-profile-url').disabled = locked;
   $('#instagram-profile-limit').disabled = locked;
   $('#start-instagram-profile').disabled = profileImport.submitting || active || !profileImport.capability?.available;
@@ -735,9 +791,9 @@ function validateIntakePlan(plan) {
     onlyKeys(request.source, ['kind', 'url', 'unitKey'], 'source field');
     if (request.source.kind !== 'instagram-reel' || typeof request.source.url !== 'string' || !/^https:\/\/www\.instagram\.com\/(reel|p|tv)\/[A-Za-z0-9_-]{5,64}\/$/.test(request.source.url)) throw new Error('The plan contains an invalid canonical Instagram source.');
     if (Object.hasOwn(request.source, 'unitKey') && (typeof request.source.unitKey !== 'string' || !/^[A-Za-z0-9:_-]{1,160}$/.test(request.source.unitKey))) throw new Error('The plan contains an invalid garment unit identity.');
-    onlyKeys(request.draft, ['title', 'description', 'colour', 'category'], 'draft field');
+    onlyKeys(request.draft, ['title', 'description', 'colour', 'category','work'], 'draft field');
     for (const [key, value] of Object.entries(request.draft)) {
-      const max = { title: 160, description: 2000, colour: 100, category: 100 }[key];
+      const max = { title: 160, description: 2000, colour: 100, category: 100, work:300 }[key];
       if (typeof value !== 'string' || value.length > max || /[<>\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) throw new Error('The plan contains invalid descriptive text. HTML, layouts and selling facts are not accepted.');
     }
   }
@@ -834,13 +890,14 @@ function openEditor(product, force = false) {
   state.sourceMode = editor.photos.length ? 'photos' : editor.videoMediaId ? 'upload' : editor.reelUrl ? 'reel' : 'photos';
   const form = $('#product-form');
   productFields.forEach((key) => {
-    let value = editor[key] ?? '';
+    let value = editor[key] || (key === 'availability' ? 'in-stock' : key === 'listingType' ? 'sale' : '');
     if (Array.isArray(value)) value = value.join(', ');
     if (key === 'availability' && value && ![...form.elements.namedItem(key).options].some((option) => option.value === value)) {
       const option = document.createElement('option'); option.value = String(value); option.textContent = String(value); form.elements.namedItem(key).append(option);
     }
     form.elements.namedItem(key).value = value;
   });
+  rentalFields();
   $('#facts-confirmed').checked = Boolean(editor.factsConfirmed);
   ['#product-error', '#source-error', '#gallery-upload-error'].forEach((selector) => formError(selector));
   $('#reload-product')?.remove();
@@ -901,6 +958,7 @@ function renderProvenance() {
 }
 function galleryChanged(message = '') {
   syncPrimaryMedia(state.editor);
+  rentalFields();
   $('#facts-confirmed').checked = false;
   formError('#product-error');
   setText('#save-state', '');
@@ -1127,11 +1185,8 @@ $('#cancel-gallery-upload').addEventListener('click', () => { if (state.uploadBa
 
 function publicationError(value) {
   if (!value.title) return 'Add a product name before publishing.';
-  if (!value.photoMediaIds.length && !value.reels.length) return 'Add a photo, video or Instagram Reel link before publishing.';
-  const missing = ['price', 'sizes', 'fabric', 'work', 'availability'].filter((key) => !value[key]);
-  if (missing.length) return `Add ${missing.join(', ')} before publishing. If there is no added work, describe that in the work / finish field.`;
-  if (!value.factsConfirmed) return 'Confirm your product details before publishing.';
-  if (!state.shop.whatsappNumber) return 'Add your WhatsApp number in My shop before publishing.';
+  if (!value.coverMediaId) return 'Choose a cover photo before publishing.';
+  if (!value.price) return 'Enter a price before publishing.';
   return '';
 }
 function addConflictReload() {
@@ -1174,6 +1229,7 @@ async function saveProduct(status, overrides = {}) {
   if (status === 'published') {
     const problem = publicationError(value);
     if (problem) { formError('#product-error', problem); return; }
+    if (!state.shop.whatsappNumber) { $('#publish-phone').showModal(); return; }
   }
   const editor = state.editor;
   try {
@@ -1218,6 +1274,23 @@ async function saveProduct(status, overrides = {}) {
   } finally { state.saving = false; updateBusy(); }
 }
 $('#product-form').addEventListener('submit', (event) => { event.preventDefault(); if (state.step === 'source') $('#continue-details').click(); else saveProduct(state.editor.status || 'draft'); });
+$('#cancel-phone').onclick=()=>$('#publish-phone').close();
+$('#phone-form').onsubmit=async event=>{
+  event.preventDefault();
+  const button=event.target.querySelector('[type=submit]');
+  button.disabled=true;
+  try {
+    const whatsappNumber=normalizePhone($('#publish-number').value);
+    if(!whatsappNumber) throw Error('Enter your WhatsApp number with country code.');
+    const data=await api('/shop',{method:'PATCH',body:JSON.stringify({whatsappNumber})});
+    state.shop=data.shop; fillShop(); $('#publish-phone').close(); await saveProduct('published');
+  } catch(error) {formError('#phone-error',error.message);} finally {button.disabled=false;}
+};
+function rentalFields() {
+  const rental=$('#listing-type').value==='rent';
+  setText('#price-label',rental?'Rental price (₹)':'Price (₹)'); show('#deposit-label',rental);
+}
+$('#listing-type').addEventListener('change',rentalFields);
 $('#publish-product').addEventListener('click', () => saveProduct('published'));
 $('#archive-product').addEventListener('click', () => saveProduct(state.editor.status === 'archived' ? 'draft' : 'archived'));
 $('#availability-action').addEventListener('click', () => {

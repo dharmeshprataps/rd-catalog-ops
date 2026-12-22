@@ -5,7 +5,7 @@ import { CatalogError as HttpError, fail, plain, strictObject, createCatalogProd
 import { submitCatalogIntake, listCatalogIntakes } from './intake.mjs';
 import { resolveSellerIdentity } from './seller-auth.mjs';
 import { resolveAccessibleShop, listAccessibleShops, canAccessShop } from './shop-access.mjs';
-import { listStoredInstagramSources } from './instagram-captures.mjs';
+import { draftFromCapture, listStoredInstagramSources } from './instagram-captures.mjs';
 export { canonicalReelUrl } from './catalog-commands.mjs';
 
 const MAX_JSON = 16 * 1024;
@@ -179,7 +179,7 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       return json({user,shop:await selectedShopView(shop,env),shops:shops.map(shopView)});
     }
     let user;
-    if (path === 'shop' || path === 'products' || path === 'uploads' || path === 'intake' || path === 'sources' || /^products\/[^/]+$/.test(path)) user=await requireUser(request,env,options);
+    if (path === 'shop' || path === 'products' || path === 'uploads' || path === 'intake' || path === 'sources' || path.startsWith('sources/') || /^products\/[^/]+$/.test(path)) user=await requireUser(request,env,options);
     const repository = options.repository ?? createD1Repository(env.DB);
     if (path === 'shop' && ['POST','PATCH'].includes(method)) {
       const existing = await resolveAccessibleShop(request,env,repository,{...options,user});
@@ -199,6 +199,11 @@ export async function handlePlatformRequest(request,env = {},options = {}) {
       const owned=files?new Map(files.filter(file=>file.shop_id===shop.id).map(file=>[file.id,file])):null;
       const viewRepository=owned?{...repository,getMediaMany:async ids=>[...new Set(ids)].map(id=>owned.get(id)).filter(Boolean)}:repository;
       return json({products:await Promise.all(products.map(item=>productView(item,viewRepository)))});
+    }
+    const savedDraft = /^sources\/([a-f0-9-]{36})\/draft$/i.exec(path);
+    if (savedDraft && method === 'POST') {
+      const shop = await requireShop(request,repository,env,{...options,user});
+      return json(await draftFromCapture(env,repository,shop,savedDraft[1]));
     }
     if (path === 'sources' && method === 'GET') {
       return json(await listStoredInstagramSources(env,await requireShop(request,repository,env,{...options,user})));
