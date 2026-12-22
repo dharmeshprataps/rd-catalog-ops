@@ -573,20 +573,6 @@ function renderProducts() {
     const edit = appendText(footer, 'button', product.source ? 'Create draft from this post →' : 'Edit →', 'card-edit'); edit.type = 'button'; edit.setAttribute('aria-label', `Edit ${product.title || 'Untitled product'}`); edit.addEventListener('click', () => product.source ? openSavedDraft(product.source) : openEditor(product));
     body.append(footer);
     if (['sold-out', 'sold_out', 'sold out'].includes(String(product.availability).toLowerCase())) appendText(body, 'p', 'Sold out', 'sold-out-note');
-    const source=product.source || savedPosts.find(post=>productSources(product).includes(post.url));
-    if(source?.importStatus==='failed' && product.status==='draft' && (product.source || state.intakes.get(product.id)?.unitKey==='post')) {
-      const retry=appendText(body,'button','Retry AI analysis','text-button');
-      retry.type='button';
-      retry.onclick=async()=>{
-        retry.disabled=true;
-        const version=workspaceVersion;
-        try {
-          const data=await api('/instagram-imports/retry-source/'+source.id,{method:'POST',body:JSON.stringify({requestId:crypto.randomUUID()})});
-          if(version!==workspaceVersion) return;
-          rememberProfileJob(data.job); notice('Analysis queued for this post. You can keep editing.'); scheduleProfileImportPoll();
-        } catch(error) { if(version===workspaceVersion) notice(error.message); } finally {retry.disabled=false;}
-      };
-    }
     card.append(body); grid.append(card);
   }
   show('#collection-empty', state.productsLoaded && sourcesReady && collection.length === 0);
