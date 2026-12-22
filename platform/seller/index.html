@@ -58,7 +58,7 @@
       </section>
       <section id="editor-screen" hidden aria-labelledby="editor-title">
         <div class="editor-heading"><button id="editor-back" class="back-button" type="button" aria-label="Back to collection">←</button><div><p id="editor-eyebrow" class="eyebrow">NEW PRODUCT · PRIVATE DRAFT</p><h1 id="editor-title">Start with the story.</h1></div><span id="unsaved-indicator" class="unsaved" hidden>Unsaved</span></div>
-        <ol class="steps" aria-label="Product steps"><li id="step-source-label" aria-current="step"><span>1</span> Photos &amp; videos</li><li id="step-details-label"><span>2</span> Product details</li></ol>
+        <ol class="steps" aria-label="Product steps"><li><button type="button" aria-controls="source-step" id="step-source-label" aria-current="step"><span>1</span> Photos &amp; videos</button></li><li><button type="button" aria-controls="details-step" id="step-details-label"><span>2</span> Product details</button></li></ol>
         <aside id="source-provenance" class="source-provenance" hidden><p class="eyebrow">INSTAGRAM → BACKEND DRAFT → REVIEW → PUBLISH</p><p id="source-provenance-description"></p><a id="source-provenance-link" class="text-link" target="_blank" rel="noopener noreferrer">View original Instagram source ↗</a></aside>
         <form id="product-form" novalidate>
           <input id="photo-file" class="visually-hidden" tabindex="-1" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" multiple aria-label="Choose product photos">

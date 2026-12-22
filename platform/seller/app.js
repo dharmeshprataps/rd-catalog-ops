@@ -134,7 +134,7 @@ function markEditorBaseline() { state.editorBaseline = JSON.stringify(editorValu
 function updateBusy() {
   const busy = state.saving || state.uploads.size > 0 || Boolean(state.uploadBatch);
   ['#save-product', '#publish-product', '#availability-action', '#archive-product'].forEach((selector) => { $(selector).disabled = busy; });
-  $('#continue-details').disabled = busy;
+  for (const button of $$('.steps button, #continue-details')) button.disabled = busy;
   $('#save-shop').disabled = state.saving;
   ['#photo-file', '#video-file', '#cover-file', '#add-gallery-reel', '#gallery-add-photos', '#gallery-add-videos', '#gallery-add-reel-link'].forEach(selector => { $(selector).disabled = busy; });
   $$('label.upload-zone[role="button"]').forEach(label => label.setAttribute('aria-disabled', String(busy)));
@@ -1078,6 +1078,10 @@ $('#continue-details').addEventListener('click', () => {
   if (!addReelLink()) return;
   if (!state.editor.photos.length && !state.editor.reels.length) { formError('#source-error', 'Add at least one photo, video or Instagram Reel link to continue.'); return; }
   setStep('details'); $('#product-title').focus({ preventScroll: true });
+});
+$('#step-source-label').addEventListener('click', () => setStep('source'));
+$('#step-details-label').addEventListener('click', () => {
+  if (state.step !== 'details') $('#continue-details').click();
 });
 $('#edit-source').addEventListener('click', () => setStep('source'));
 $('#product-form').addEventListener('input', (event) => {
