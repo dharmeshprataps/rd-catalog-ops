@@ -200,3 +200,24 @@ test('private operator revocation is scoped to one member and shop and never rew
   assert.equal((await f.bridge('assign',{inviteToken:first.inviteToken,userId:user.id})).status,403);assert.equal((await f.bridge('assign',{inviteToken:second.inviteToken,userId:user.id})).status,200);
   assert.equal(f.db.prepare('SELECT owner_user_id FROM shops WHERE id=?').get(one.id).owner_user_id,one.owner);
 });
+
+test('owner recovery is scoped, expires, rotates the password and invalidates sessions and outstanding links',async t=>{
+  const f=await fixture(t);
+  const signup=await f.signup(), user=(await signup.clone().json()).user;
+  const cookie=f.cookies(signup), shop=f.shop('recovery-shop',user.id);
+  const data={email:user.email,shopSlug:shop.slug};
+  f.env.SELLER_RECOVERY_SECRET='K'.repeat(64);
+  const headers={authorization:'Bearer '+f.env.SELLER_RECOVERY_SECRET};
+  assert.equal((await f.call('recovery-link',{data})).status,403);
+  assert.equal((await f.call('recovery-link',{data:{...data,shopSlug:'other-shop'},headers})).status,403);
+  const issue=await f.call('recovery-link',{data,headers});assert.equal(issue.status,200);
+  const params=Object.fromEntries(new URL((await issue.json()).path,origin).hash.slice(1).split('&').map(s=>s.split('=').map(decodeURIComponent)));
+  const redeem={...params,expires:Number(params.expires),password:'replacement-password'};
+  f.setTime(redeem.expires);assert.equal((await f.call('recover',{data:redeem})).status,403);
+  f.setTime(redeem.expires-1000);
+  assert.equal((await f.call('recover',{data:redeem})).status,200);
+  assert.equal((await f.call('recover',{data:redeem})).status,403);
+  assert.equal(await f.identity(cookie),null);
+  assert.equal((await f.call('login',{data:{email:user.email,password}})).status,401);
+  assert.equal((await f.call('login',{data:{email:user.email,password:redeem.password}})).status,200);
+});

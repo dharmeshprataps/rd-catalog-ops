@@ -10,9 +10,10 @@ await mkdir(path.join(hosted, 'server'), { recursive: true });
 for (const name of ['app.js', 'styles.css', 'index.html', 'contract.js', 'metrics.js']) {
   await cp(path.join(root, 'preview', name), path.join(publicRoot, name));
 }
-for (const name of ['app.js', 'styles.css', 'index.html', 'insights.js', 'insights.css']) {
+for (const name of ['app.js', 'styles.css', 'index.html', 'insights.js', 'insights.css', 'recovery.js']) {
   await cp(path.join(root, 'platform/seller', name), path.join(publicRoot, 'seller', name));
 }
+await cp(path.join(root,'platform/seller/account-recovery.html'),path.join(publicRoot,'account-recovery.html'));
 for (const name of await readdir(path.join(root, 'platform/backend'))) {
   if (name.endsWith('.mjs')) await cp(path.join(root, 'platform/backend', name), path.join(hosted, 'server', name));
 }

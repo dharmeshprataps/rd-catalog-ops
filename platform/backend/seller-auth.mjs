@@ -122,12 +122,13 @@ async function limitAttempts(request,env,email,action,now){
   }
   const result=await env.DB.batch(statements);if(result.some(value=>changes(value)!==1))fail(429,'Too many sign-in attempts. Please try again later.');
 }
-async function startSession(request,env,user,now){
+async function startSession(request,env,user,now,expectedHash){
   const token=randomToken(),hash=await digest(token),old=cookie(request,SESSION_COOKIE);
   const statements=[env.DB.prepare('DELETE FROM seller_sessions WHERE token_hash IN (SELECT token_hash FROM seller_sessions WHERE user_id=? ORDER BY created_at DESC LIMIT -1 OFFSET 9)').bind(user.id)];
   if(TOKEN.test(old.value||''))statements.push(env.DB.prepare('DELETE FROM seller_sessions WHERE token_hash=?').bind(await digest(old.value)));
-  statements.push(env.DB.prepare('INSERT INTO seller_sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)').bind(hash,user.id,now,now+SESSION_TTL));
-  await env.DB.batch(statements);
+  statements.push(env.DB.prepare('INSERT INTO seller_sessions(token_hash,user_id,created_at,expires_at) SELECT ?,id,?,? FROM seller_accounts WHERE id=? AND password_hash=?').bind(hash,now,now+SESSION_TTL,user.id,expectedHash));
+  const results=await env.DB.batch(statements);
+  if(changes(results.at(-1))!==1)fail(401,'Sign in again with your current password.');
   return [setCookie(SESSION_COOKIE,token,SESSION_TTL/1000),modeCookie()];
 }
 
@@ -219,6 +220,39 @@ export async function revokeSellerMembership({env={},data,now}={}){
   return {revoked:true};
 }
 
+const recoveryTTL = 15 * 60 * 1000;
+async function recoverPassword(request, env, data, now, issue) {
+  const secret = env.SELLER_RECOVERY_SECRET;
+  if (typeof secret !== 'string' || !/^[a-zA-Z0-9_-]{48,128}$/.test(secret)) fail(503,'Seller recovery is temporarily unavailable.');
+  if (issue && await digest(request.headers.get('authorization') || '') !== await digest('Bearer ' + secret)) fail(403,'Operator access required.');
+  strictObject(data, issue ? ['email','shopSlug'] : ['email','shopSlug','expires','token','password']);
+  const email = emailAddress(data.email), slug = data.shopSlug;
+  if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(slug)) fail(400,'Invalid shop address.');
+  await cleanup(env,now);
+  await limitAttempts(request,env,email,issue?'issue-recovery':'redeem-recovery',now);
+  const invalid = () => fail(403,'Recovery link invalid or expired. Request a new link.');
+  const expires = issue ? now + recoveryTTL : data.expires;
+  if (!Number.isSafeInteger(expires) || expires<=now || expires>now+recoveryTTL) invalid();
+  const membership = 'SELECT 1 FROM shops s WHERE s.slug=? AND (s.owner_user_id=seller_accounts.id OR EXISTS(SELECT 1 FROM shop_memberships m WHERE m.shop_id=s.id AND m.user_id=seller_accounts.id))';
+  const account = await first(env,'SELECT id,password_hash FROM seller_accounts WHERE email=? AND EXISTS('+membership+')',email,slug);
+  if (!account) invalid();
+  const key = await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+  const payload = encoder.encode(JSON.stringify(['seller-recovery-v1',new URL(request.url).origin,account.id,slug,email,expires,account.password_hash]));
+  if (issue) {
+    const token=hex(await crypto.subtle.sign('HMAC',key,payload));
+    return json({path:'/account-recovery.html#'+new URLSearchParams({email,shopSlug:slug,expires:String(expires),token}),expires});
+  }
+  if (typeof data.token!=='string' || !TOKEN.test(data.token) ||
+      !await crypto.subtle.verify('HMAC',key,Uint8Array.from(data.token.match(/../g),v=>parseInt(v,16)),payload)) invalid();
+  const nextHash=await passwordHash(passwordInput(data.password));
+  const result=await env.DB.batch([
+    env.DB.prepare('UPDATE seller_accounts SET password_hash=? WHERE id=? AND password_hash=? AND EXISTS('+membership+')').bind(nextHash,account.id,account.password_hash,slug),
+    env.DB.prepare('DELETE FROM seller_sessions WHERE user_id=? AND EXISTS(SELECT 1 FROM seller_accounts WHERE id=? AND password_hash=?)').bind(account.id,account.id,nextHash)
+  ]);
+  if (changes(result[0])!==1) invalid();
+  return json({reset:true});
+}
+
 async function signup(request,env,data,now){
   strictObject(data,['email','password','inviteToken']);
   const email=emailAddress(data.email),password=passwordInput(data.password);
@@ -236,7 +270,7 @@ async function signup(request,env,data,now){
   if(!saved)fail(row?409:429,row?'This shop access link could not be applied.':'Seller registration is temporarily full.');
   let selectedShopSlug;
   if(row){const consumed=await first(env,'SELECT consumed_by FROM seller_invites WHERE id=?',row.id);if(consumed?.consumed_by!==user.id)fail(409,'This shop access link could not be applied.');selectedShopSlug=row.slug;}
-  const cookies=await startSession(request,env,saved,now);if(row)cookies.push(clearInviteCookie());
+  const cookies=await startSession(request,env,saved,now,hash);if(row)cookies.push(clearInviteCookie());
   return json({user:userView(saved),...(selectedShopSlug?{selectedShopSlug}:{})},201,cookies);
 }
 async function login(request,env,data,now){
@@ -246,7 +280,7 @@ async function login(request,env,data,now){
   if(!await verifyPassword(password,account?.password_hash))fail(401,'Email or password is incorrect.');
   const user=userView(account);let selectedShopSlug;const token=await requestedInvitation(request,env,data,now);
   if(token!==undefined)({shopSlug:selectedShopSlug}=await consumeSellerInvite({env,user,token,now}));
-  const cookies=await startSession(request,env,user,now);if(token!==undefined)cookies.push(clearInviteCookie());
+  const cookies=await startSession(request,env,user,now,account.password_hash);if(token!==undefined)cookies.push(clearInviteCookie());
   return json({user,...(selectedShopSlug?{selectedShopSlug}:{})},200,cookies);
 }
 export async function handleSellerAuthRequest(request,env={},options={}){
@@ -258,6 +292,7 @@ export async function handleSellerAuthRequest(request,env={},options={}){
     }
     if(request.method!=='POST')return json({error:'Use POST for seller sign-in actions.'},405);
     requestOrigin(request);configured(env);const data=await body(request),now=instant(options.now);
+    if(path==='recovery-link'||path==='recover')return await recoverPassword(request,env,data,now,path==='recovery-link');
     if(path==='signup')return await signup(request,env,data,now);
     if(path==='login')return await login(request,env,data,now);
     if(path==='invitation'){
