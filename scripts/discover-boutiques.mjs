@@ -76,6 +76,11 @@ async function main(){
     const home=await context.newPage(),profile=await context.newPage();
     home.setDefaultTimeout(12000);profile.setDefaultTimeout(10000);
     await home.goto('https://www.instagram.com/');
+    const notifications = home.getByRole('dialog').filter({hasText: /turn on notifications/i});
+    const later = notifications.getByRole('button', {name: 'Not Now', exact: true});
+    const account = home.getByRole('link', {name: "rd.ai.studio's profile picture", exact: true}).first();
+    await account.or(later).first().waitFor();
+    if (await later.isVisible()) await later.click();
     const seeds = (values.handles || []).map(handle => ({handle,post:null}));
     let previousTail, unchanged = 0;
     while (count < limit && unchanged < 5) {
